@@ -16,9 +16,10 @@ use super::settings;
 use crate::domain::content::normalize_chapter_text;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::library::{ExportFile, LibraryComicChapter, StoredChapter};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -84,6 +85,7 @@ struct ExportData {
     description: String,
     chapters: Vec<StoredChapter>,
     audio_directory: PathBuf,
+    image_directory: PathBuf,
     comic_chapters: Vec<LibraryComicChapter>,
 }
 
@@ -171,6 +173,7 @@ fn load_export_data(
             .unwrap_or_default(),
         chapters,
         audio_directory: directory.join("audio"),
+        image_directory: directory.join("imgs"),
         comic_chapters,
     };
     data.ensure_not_empty(format)?;
@@ -214,6 +217,63 @@ fn normalize_chapters(chapters: &mut [StoredChapter]) {
     for chapter in chapters {
         chapter.content = normalize_chapter_text(&chapter.content);
     }
+}
+
+/// 提取章节正文引用的本地插图相对路径，去重并保持出现顺序。
+fn local_image_references(chapters: &[StoredChapter]) -> Vec<String> {
+    let mut references = Vec::new();
+    let mut seen = HashSet::new();
+    for chapter in chapters {
+        let mut rest = chapter.content.as_str();
+        while let Some(start) = rest.find("![") {
+            rest = &rest[start + 2..];
+            let Some(label_end) = rest.find("](") else {
+                break;
+            };
+            let path_start = label_end + 2;
+            let Some(path_len) = rest[path_start..].find(')') else {
+                break;
+            };
+            let reference = &rest[path_start..path_start + path_len];
+            rest = &rest[path_start + path_len + 1..];
+            let Some(relative) = normalize_local_image(reference) else {
+                continue;
+            };
+            if seen.insert(relative.clone()) {
+                references.push(relative);
+            }
+        }
+    }
+    references
+}
+
+/// 校验图片地址只指向书籍 `imgs/` 目录内的普通相对路径。
+fn normalize_local_image(reference: &str) -> Option<String> {
+    let normalized = reference.trim().replace('\\', "/");
+    let rest = normalized.strip_prefix("imgs/")?;
+    if rest.is_empty()
+        || Path::new(rest)
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(normalized)
+}
+
+/// 读取正文实际引用的本地插图，磁盘上缺失的文件会被跳过。
+fn read_local_images(data: &ExportData) -> AppResult<Vec<(String, Vec<u8>)>> {
+    let mut images = Vec::new();
+    for relative in local_image_references(&data.chapters) {
+        let file_name = relative.strip_prefix("imgs/").expect("本地插图路径已校验");
+        let path = data.image_directory.join(file_name);
+        if !path.is_file() {
+            continue;
+        }
+        let bytes = fs::read(&path).map_err(|error| storage_error("无法读取章节插图", error))?;
+        images.push((relative, bytes));
+    }
+    Ok(images)
 }
 
 /// 把文件系统与打包错误统一归类为存储类错误。
@@ -316,6 +376,10 @@ pub(super) mod testing {
 
     /// 以给定有声目录构造示例导出内容；漫画章节默认为空。
     pub(super) fn sample_data(audio_directory: PathBuf) -> ExportData {
+        let image_directory = audio_directory
+            .parent()
+            .map(|directory| directory.join("imgs"))
+            .unwrap_or_else(|| audio_directory.join("imgs"));
         ExportData {
             name: "示例作品".to_string(),
             title: "示例作品".to_string(),
@@ -323,6 +387,7 @@ pub(super) mod testing {
             description: "这是示例简介。".to_string(),
             chapters: sample_chapters(),
             audio_directory,
+            image_directory,
             comic_chapters: Vec::new(),
         }
     }
