@@ -100,9 +100,9 @@ pub fn run() {
                 );
             }
 
-            let settings = adapters::storage::NativeStorage::new(handle.clone())
-                .settings()
-                .unwrap_or_default();
+            let storage = adapters::storage::NativeStorage::new(handle.clone());
+            storage.purge_expired_catalogs();
+            let settings = storage.settings().unwrap_or_default();
             adapters::downloads::configure_concurrency(settings.download.max_concurrent_downloads);
             #[cfg(target_os = "windows")]
             let _ = adapters::platform::set_autostart(settings.desktop.autostart);

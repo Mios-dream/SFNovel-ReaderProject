@@ -112,7 +112,7 @@ function goBack() {
 }
 
 function goDetail() {
-  if (novel.value) void workspace.navigate("remoteDetail");
+  workspace.back();
 }
 
 function openComment(comment: BookComment) {
@@ -281,7 +281,7 @@ watch(
 
     <div v-else class="feedback-state missing">
       <div class="state-icon"><MessageCircle :size="26" /></div>
-      <strong>未找到远程作品</strong>
+      <strong>未找到作品</strong>
     </div>
 
     <BookCommentDetail

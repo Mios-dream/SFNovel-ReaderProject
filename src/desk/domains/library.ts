@@ -7,9 +7,52 @@ import type {
   LocalBookDetail,
   LocalChapterContent,
   LocalComicChapter,
+  LocalWorkMetadata,
+  MediaType,
+  Novel,
 } from "../../types";
 import { localAssetSource, nativeErrorMessage } from "../../utils/native";
 import type { Notify } from "../../composables/useToast";
+
+/**
+ * 将本地清单重建为详情页使用的作品对象。
+ *
+ * 本地只保存标识、标题与元数据快照；详情扩展、媒体探测、评论和续传都以这份
+ * 对象为起点，缺省的远端字段由详情接口补齐。
+ */
+export function novelFromLocalWork(
+  work: LocalWorkMetadata,
+  mode: MediaType,
+  lastUpdateTime = "",
+): Novel {
+  const identity =
+    mode === "audio"
+      ? { novelId: work.catalogId || work.id, mediaId: work.id }
+      : { novelId: work.id, mediaId: undefined };
+  return {
+    ...identity,
+    bookshelfType: mode,
+    sourcePath: work.onlinePath,
+    novelName: work.title,
+    authorName: work.author,
+    novelCover: work.cover || "",
+    lastUpdateTime: lastUpdateTime || work.lastUpdateTime || "",
+    description: work.description,
+    isFinish: work.isFinished,
+    typeName: work.typeName,
+    tags: work.tags,
+    score: work.score,
+    chapterCount: work.chapterCount,
+    characterCount: work.characterCount,
+    viewCount: work.viewCount,
+    markCount: work.markCount,
+    pointCount: work.pointCount,
+    favoriteCount: work.favoriteCount,
+    ticketCount: work.ticketCount,
+    latestChapterTitle: work.latestChapterTitle,
+    latestChapterTime: work.latestChapterTime,
+  };
+}
 
 type LibraryDeskOptions = {
   notify: Notify;

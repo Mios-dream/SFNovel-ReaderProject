@@ -85,7 +85,6 @@ export function useDeskProvider() {
     library,
     bookshelf,
     online,
-    picker,
     remote,
   });
 

@@ -2,6 +2,7 @@
 
 mod atomic;
 mod book;
+mod catalog_cache;
 mod export;
 mod jobs;
 pub(crate) mod paths;
@@ -10,7 +11,7 @@ mod signin_log;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-use crate::application::ports::{LibraryStore, SettingsStore};
+use crate::application::ports::{CatalogCacheStore, LibraryStore, SettingsStore};
 use crate::domain::error::{AppError, AppResult};
 use async_trait::async_trait;
 use tauri::AppHandle;
@@ -82,6 +83,11 @@ impl NativeStorage {
     /// 设置文件无法读取或解析失败时返回错误消息。
     pub(crate) fn settings(&self) -> AppResult<crate::domain::settings::AppSettings> {
         settings::load_settings(&self.app)
+    }
+
+    /// 清理应用目录中超过保留时间的在线目录缓存。
+    pub(crate) fn purge_expired_catalogs(&self) {
+        catalog_cache::purge_expired(&self.app);
     }
 
     /// 请求或确认外部存储访问权限。
@@ -181,6 +187,18 @@ impl LibraryStore for NativeStorage {
         export::export(&self.app, name, format, output_path)
             .await
             
+    }
+}
+
+impl CatalogCacheStore for NativeStorage {
+    /// 读取在线目录缓存文本。
+    fn read_catalog(&self, key: &str) -> Option<String> {
+        catalog_cache::read(&self.app, key)
+    }
+
+    /// 写入在线目录缓存文本。
+    fn write_catalog(&self, key: &str, payload: &str) -> AppResult<()> {
+        catalog_cache::write(&self.app, key, payload)
     }
 }
 

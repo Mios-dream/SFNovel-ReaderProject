@@ -1,6 +1,7 @@
 //! 远程作品目录、章节和账户书架模型。
 
-use serde::{Serialize, Serializer};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// 搜索命令返回给渲染进程的一条公开作品记录。
 #[derive(Clone, Debug, Default, Serialize)]
@@ -222,7 +223,7 @@ pub(crate) struct NovelDetail {
 }
 
 /// SF 小说单个分卷的渲染进程安全章节集合。
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChapterVolume {
     /// 分卷编号。
@@ -234,7 +235,7 @@ pub(crate) struct ChapterVolume {
 }
 
 /// 渲染进程安全的章节可用性记录。
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChapterSummary {
     /// 章节编号。
@@ -255,7 +256,7 @@ pub(crate) struct ChapterSummary {
 ///
 /// 只保留目录能确认的两种结果：上游不返回据以判断「会话过期」或「无法判断」的
 /// 字段，因此不设对应变体，避免类型声明出实际上永远不会出现的状态。
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum TextAccessState {
     /// 当前会话可读取该章节。
@@ -289,7 +290,7 @@ pub(crate) struct AudioChapter {
 }
 
 /// 单个 SF 作品的有声目录。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct AudioCatalog {
     /// 有声作品标题。
     pub(crate) title: String,
@@ -298,7 +299,7 @@ pub(crate) struct AudioCatalog {
 }
 
 /// 不含受保护上游音频地址的有声章节行。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AudioChapterSummary {
     /// 有声章节编号。
@@ -349,6 +350,22 @@ impl Serialize for ComicUnlockState {
     }
 }
 
+impl<'de> Deserialize<'de> for ComicUnlockState {
+    /// 从目录缓存的 JSON 还原：布尔值对应解锁或未解锁，`"unknown"` 对应未知。
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::Bool(true) => Ok(Self::Unlocked),
+            serde_json::Value::Bool(false) => Ok(Self::Locked),
+            serde_json::Value::String(text) if text == "unknown" => Ok(Self::Unknown),
+            _ => Err(D::Error::custom("漫画解锁状态无效")),
+        }
+    }
+}
+
 /// 仅内部使用的漫画章节记录。
 pub(crate) struct ComicChapter {
     /// 漫画章节编号。
@@ -366,7 +383,7 @@ pub(crate) struct ComicChapter {
 }
 
 /// 章节选择器使用的漫画目录。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct ComicCatalog {
     /// 漫画作品标题。
     pub(crate) title: String,
@@ -375,7 +392,7 @@ pub(crate) struct ComicCatalog {
 }
 
 /// 不含页面地址和来源目录信息的一条漫画章节。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ComicChapterSummary {
     /// 漫画章节编号。
@@ -416,4 +433,23 @@ pub(crate) struct PublicShelf {
     pub(crate) categories: Vec<String>,
     /// 分类名称与对应条目的有序集合。
     pub(crate) items: Vec<(String, PublicShelfItem)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ComicUnlockState;
+
+    #[test]
+    fn comic_unlock_state_roundtrips_through_json() {
+        for (state, encoded) in [
+            (ComicUnlockState::Unlocked, "true"),
+            (ComicUnlockState::Locked, "false"),
+            (ComicUnlockState::Unknown, "\"unknown\""),
+        ] {
+            let text = serde_json::to_string(&state).expect("序列化");
+            assert_eq!(text, encoded);
+            let decoded: ComicUnlockState = serde_json::from_str(&text).expect("反序列化");
+            assert_eq!(decoded, state);
+        }
+    }
 }

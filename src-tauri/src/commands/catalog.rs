@@ -22,7 +22,9 @@ pub(crate) async fn search_novels(
     query: String,
 ) -> AppResult<Vec<SearchNovel>> {
     let (remote, storage) = super::runtime(&app).await?;
-    CatalogService::new(&remote, &storage).search(&query).await
+    CatalogService::new(&remote, &storage, &storage)
+        .search(&query)
+        .await
 }
 
 #[tauri::command]
@@ -39,7 +41,7 @@ pub(crate) async fn get_discover_feed(
     type_id: Option<i64>,
 ) -> AppResult<DiscoverFeed> {
     let (remote, storage) = super::runtime(&app).await?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .discover(type_id)
         .await
 }
@@ -68,7 +70,7 @@ pub(crate) async fn get_book_comments(
     reviews: bool,
 ) -> AppResult<BookCommentPage> {
     let (remote, storage) = super::runtime(&app).await?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .book_comments(&kind, novel_id, media_id, page, size, reviews)
         .await
 }
@@ -95,7 +97,7 @@ pub(crate) async fn get_comment_replies(
     size: i64,
 ) -> AppResult<BookCommentReplyPage> {
     let (remote, storage) = super::runtime(&app).await?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .comment_replies(&kind, comment_id, reviews, page, size)
         .await
 }
@@ -115,7 +117,7 @@ pub(crate) async fn get_novel_details(
 ) -> AppResult<NovelDetail> {
     let (remote, storage) = super::runtime(&app).await?;
     let novel_id = NovelId::new(novel_id)?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .novel_detail(novel_id)
         .await
 }
@@ -137,7 +139,7 @@ pub(crate) async fn get_audio_details(
 ) -> AppResult<NovelDetail> {
     let (remote, storage) = super::runtime(&app).await?;
     let novel_id = NovelId::new(novel_id)?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .audio_detail(album_id, novel_id)
         .await
 }
@@ -157,7 +159,7 @@ pub(crate) async fn get_chapter_volumes(
 ) -> AppResult<Vec<ChapterVolume>> {
     let (remote, storage) = super::runtime(&app).await?;
     let novel_id = NovelId::new(novel_id)?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .chapter_volumes(novel_id)
         .await
 }
@@ -181,7 +183,7 @@ pub(crate) async fn get_audio_chapters(
 ) -> AppResult<AudioCatalog> {
     let (remote, storage) = super::runtime(&app).await?;
     let novel_id = NovelId::new(novel_id)?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .audio_catalog(novel_id, album_id, title_hint)
         .await
 }
@@ -204,7 +206,7 @@ pub(crate) async fn get_comic_chapters(
     title_hint: Option<String>,
 ) -> AppResult<ComicCatalog> {
     let (remote, storage) = super::runtime(&app).await?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .comic_catalog(comic_id, source_path, title_hint)
         .await
 }
@@ -223,7 +225,7 @@ pub(crate) async fn get_comic_details(
     comic_id: i64,
 ) -> AppResult<NovelDetail> {
     let (remote, storage) = super::runtime(&app).await?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .comic_detail(comic_id)
         .await
 }
@@ -242,7 +244,7 @@ pub(crate) async fn get_bookshelf(
     force_refresh: Option<bool>,
 ) -> AppResult<BookshelfCollection> {
     let (remote, storage) = super::runtime(&app).await?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .bookshelf(force_refresh)
         .await
 }
@@ -265,7 +267,7 @@ pub(crate) async fn add_remote_favorite(
     media_id: Option<i64>,
 ) -> AppResult<()> {
     let (remote, storage) = super::runtime(&app).await?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .add_favorite(&kind, novel_id, media_id)
         .await
 }
@@ -288,7 +290,7 @@ pub(crate) async fn remove_remote_favorite(
     media_id: Option<i64>,
 ) -> AppResult<()> {
     let (remote, storage) = super::runtime(&app).await?;
-    CatalogService::new(&remote, &storage)
+    CatalogService::new(&remote, &storage, &storage)
         .remove_favorite(&kind, novel_id, media_id)
         .await
 }

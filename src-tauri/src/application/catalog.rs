@@ -1,6 +1,6 @@
 //! 远程目录查询与本地完成状态合并。
 
-use crate::application::ports::{LibraryStore, RemoteGateway};
+use crate::application::ports::{CatalogCacheStore, LibraryStore, RemoteGateway};
 use crate::domain::catalog::{
     AudioCatalog, AudioChapterSummary, BookCommentPage, BookCommentReplyPage, BookshelfCollection,
     ChapterVolume, ComicCatalog, ComicChapterSummary, DiscoverFeed, NovelDetail, SearchNovel,
@@ -12,23 +12,44 @@ use crate::domain::ids::{
     validate_positive_id, NovelId,
 };
 use crate::domain::library::BookScope;
+use serde::{de::DeserializeOwned, Serialize};
 
 /// 组合远程目录与本地完成状态的查询服务。
-pub(crate) struct CatalogService<'a, R: RemoteGateway, S: LibraryStore> {
+pub(crate) struct CatalogService<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> {
     /// 远程 SF 目录接口。
     remote: &'a R,
     /// 本地书库接口，用于标记已下载章节。
     store: &'a S,
+    /// 目录落盘缓存，联网失败时回退读取。
+    cache: &'a C,
 }
 
-impl<'a, R: RemoteGateway, S: LibraryStore> CatalogService<'a, R, S> {
+impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService<'a, R, S, C> {
     /// 创建目录查询服务。
     ///
     /// # 参数
     /// - `remote`：远程目录来源。
     /// - `store`：本地书库来源。
-    pub(crate) fn new(remote: &'a R, store: &'a S) -> Self {
-        Self { remote, store }
+    /// - `cache`：目录缓存来源。
+    pub(crate) fn new(remote: &'a R, store: &'a S, cache: &'a C) -> Self {
+        Self {
+            remote,
+            store,
+            cache,
+        }
+    }
+
+    /// 读取目录缓存；缺失或内容损坏时按未命中处理。
+    fn cached<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let payload = self.cache.read_catalog(key)?;
+        serde_json::from_str(&payload).ok()
+    }
+
+    /// 覆盖写入目录缓存；写入失败不影响在线结果。
+    fn cache_catalog<T: Serialize>(&self, key: &str, value: &T) {
+        if let Ok(payload) = serde_json::to_string(value) {
+            let _ = self.cache.write_catalog(key, &payload);
+        }
     }
 
     /// 搜索公开作品。
@@ -155,16 +176,29 @@ impl<'a, R: RemoteGateway, S: LibraryStore> CatalogService<'a, R, S> {
 
     /// 读取文字分卷目录并标记本地已有章节。
     ///
+    /// 联网成功时以最新目录覆盖缓存；请求失败或返回空目录时回退缓存。
+    ///
     /// # 参数
     /// - `novel_id`：正整数小说编号。
     ///
     /// # 错误
-    /// 编号非法、上游无章节或本地书库读取失败时返回错误。
+    /// 编号非法、无可用目录且无缓存或本地书库读取失败时返回错误。
     pub(crate) async fn chapter_volumes(&self, novel_id: NovelId) -> AppResult<Vec<ChapterVolume>> {
-        let mut volumes = self.remote.text_volumes(novel_id).await?;
-        if volumes.is_empty() {
-            return Err(AppError::not_found("该作品没有可用的小说章节"));
-        }
+        let key = format!("novel-{}", novel_id.get());
+        let mut volumes = match self.remote.text_volumes(novel_id).await {
+            Ok(volumes) if !volumes.is_empty() => {
+                self.cache_catalog(&key, &volumes);
+                volumes
+            }
+            Ok(_) => self
+                .cached::<Vec<ChapterVolume>>(&key)
+                .filter(|volumes| !volumes.is_empty())
+                .ok_or_else(|| AppError::not_found("该作品没有可用的小说章节"))?,
+            Err(error) => self
+                .cached::<Vec<ChapterVolume>>(&key)
+                .filter(|volumes| !volumes.is_empty())
+                .ok_or(error)?,
+        };
         let downloaded = self.store.downloaded_ids(
             MediaKind::Text,
             BookScope {
@@ -182,13 +216,15 @@ impl<'a, R: RemoteGateway, S: LibraryStore> CatalogService<'a, R, S> {
 
     /// 读取有声目录；未提供专辑编号时先按标题解析。
     ///
+    /// 联网成功时以最新目录覆盖缓存；请求失败时回退缓存并重新合并下载状态。
+    ///
     /// # 参数
     /// - `novel_id`：小说编号。
     /// - `album_id`：可选的有声专辑编号。
     /// - `title_hint`：用于消歧或查找专辑的标题提示。
     ///
     /// # 错误
-    /// 编号非法、专辑无法确定、上游请求失败或本地书库读取失败时返回错误。
+    /// 编号非法、专辑无法确定、无可用缓存或本地书库读取失败时返回错误。
     pub(crate) async fn audio_catalog(
         &self,
         novel_id: NovelId,
@@ -198,36 +234,70 @@ impl<'a, R: RemoteGateway, S: LibraryStore> CatalogService<'a, R, S> {
         let album_id = match album_id {
             Some(album_id) => {
                 validate_album_id(album_id)?;
-                album_id
+                Some(album_id)
             }
-            None => {
-                self.remote
-                    .audio_album_id(novel_id, title_hint.as_deref())
-                    .await?
-            }
+            None => None,
         };
-        let (title, chapters) = self
-            .remote
-            .audio_catalog(album_id, title_hint.as_deref())
-            .await?;
+        let key = format!(
+            "audio-{}-{}",
+            novel_id.get(),
+            album_id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| "auto".to_string())
+        );
+        let catalog = match self
+            .fetch_audio_catalog(novel_id, album_id, title_hint.as_deref())
+            .await
+        {
+            Ok(catalog) => {
+                self.cache_catalog(&key, &catalog);
+                catalog
+            }
+            Err(error) => self.cached::<AudioCatalog>(&key).ok_or(error)?,
+        };
         let downloaded = self.store.downloaded_ids(
             MediaKind::Audio,
             BookScope {
-                title: Some(&title),
+                title: Some(&catalog.title),
                 novel_id: Some(novel_id.get()),
             },
         )?;
+        Ok(AudioCatalog {
+            title: catalog.title,
+            chapters: catalog
+                .chapters
+                .into_iter()
+                .map(|mut chapter| {
+                    chapter.downloaded = downloaded.contains(&chapter.id);
+                    chapter
+                })
+                .collect(),
+        })
+    }
+
+    /// 请求远端有声目录；下载状态由调用方合并。
+    async fn fetch_audio_catalog(
+        &self,
+        novel_id: NovelId,
+        album_id: Option<i64>,
+        title_hint: Option<&str>,
+    ) -> AppResult<AudioCatalog> {
+        let album_id = match album_id {
+            Some(album_id) => album_id,
+            None => self.remote.audio_album_id(novel_id, title_hint).await?,
+        };
+        let (title, chapters) = self.remote.audio_catalog(album_id, title_hint).await?;
         Ok(AudioCatalog {
             title,
             chapters: chapters
                 .into_iter()
                 .map(|chapter| AudioChapterSummary {
-                    downloaded: downloaded.contains(&chapter.id),
                     id: chapter.id,
                     title: chapter.title,
                     volume: chapter.volume,
                     is_vip: chapter.is_vip,
                     is_unlocked: chapter.is_unlocked,
+                    downloaded: false,
                 })
                 .collect(),
         })
@@ -235,13 +305,15 @@ impl<'a, R: RemoteGateway, S: LibraryStore> CatalogService<'a, R, S> {
 
     /// 读取漫画目录并标记本地已有章节。
     ///
+    /// 联网成功时以最新目录覆盖缓存；请求失败时回退缓存并重新合并下载状态。
+    ///
     /// # 参数
     /// - `comic_id`：漫画编号。
     /// - `source_path`：可选的来源路径，用于读取作品标题。
     /// - `title_hint`：用于生成标题回退值的提示。
     ///
     /// # 错误
-    /// 编号非法、上游请求失败或本地书库读取失败时返回错误。
+    /// 编号非法、无可用缓存或本地书库读取失败时返回错误。
     pub(crate) async fn comic_catalog(
         &self,
         comic_id: i64,
@@ -249,18 +321,49 @@ impl<'a, R: RemoteGateway, S: LibraryStore> CatalogService<'a, R, S> {
         title_hint: Option<String>,
     ) -> AppResult<ComicCatalog> {
         validate_comic_id(comic_id)?;
-        let (title, _) = self
-            .remote
-            .comic_source(comic_id, source_path.as_deref(), title_hint.as_deref())
-            .await?;
-        let chapters = self.remote.comic_catalog(comic_id).await?;
+        let key = format!("comic-{comic_id}");
+        let catalog = match self
+            .fetch_comic_catalog(comic_id, source_path.as_deref(), title_hint.as_deref())
+            .await
+        {
+            Ok(catalog) => {
+                self.cache_catalog(&key, &catalog);
+                catalog
+            }
+            Err(error) => self.cached::<ComicCatalog>(&key).ok_or(error)?,
+        };
         let downloaded = self.store.downloaded_ids(
             MediaKind::Comic,
             BookScope {
-                title: Some(&title),
+                title: Some(&catalog.title),
                 novel_id: Some(comic_id),
             },
         )?;
+        Ok(ComicCatalog {
+            title: catalog.title,
+            chapters: catalog
+                .chapters
+                .into_iter()
+                .map(|mut chapter| {
+                    chapter.downloaded = downloaded.contains(&chapter.id);
+                    chapter
+                })
+                .collect(),
+        })
+    }
+
+    /// 请求远端漫画目录；下载状态由调用方合并。
+    async fn fetch_comic_catalog(
+        &self,
+        comic_id: i64,
+        source_path: Option<&str>,
+        title_hint: Option<&str>,
+    ) -> AppResult<ComicCatalog> {
+        let (title, _) = self
+            .remote
+            .comic_source(comic_id, source_path, title_hint)
+            .await?;
+        let chapters = self.remote.comic_catalog(comic_id).await?;
         Ok(ComicCatalog {
             title,
             chapters: chapters
@@ -270,7 +373,7 @@ impl<'a, R: RemoteGateway, S: LibraryStore> CatalogService<'a, R, S> {
                     title: chapter.title,
                     is_vip: chapter.is_vip,
                     is_unlocked: chapter.is_unlocked,
-                    downloaded: downloaded.contains(&chapter.id),
+                    downloaded: false,
                     cover: chapter.cover,
                 })
                 .collect(),

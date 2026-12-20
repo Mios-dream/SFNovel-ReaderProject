@@ -115,6 +115,23 @@ export type Chapter = {
   cover?: string;
 };
 
+/** 详情页目录行使用的章节摘要，合并在线目录与下载状态。 */
+export type BookDetailChapter = {
+  id: number;
+  title: string;
+  volume?: string;
+  isVip?: boolean;
+  isUnlocked?: boolean | "unknown";
+  cover?: string;
+  downloaded?: boolean;
+};
+
+/** 详情页目录分卷；在线目录不可用时使用本地已下载章节构造。 */
+export type BookDetailVolume = {
+  title: string;
+  chapters: BookDetailChapter[];
+};
+
 export type ChapterVolume = {
   volumeId: number;
   title: string;

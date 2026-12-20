@@ -160,6 +160,14 @@ pub(crate) trait LibraryStore: Send + Sync {
     async fn export(&self, name: &str, format: &str, output_path: &str) -> AppResult<ExportFile>;
 }
 
+/// 在线目录的落盘缓存端口。
+pub(crate) trait CatalogCacheStore: Send + Sync {
+    /// 读取指定键的目录缓存文本；不存在时返回 `None`。
+    fn read_catalog(&self, key: &str) -> Option<String>;
+    /// 覆盖写入指定键的目录缓存文本。
+    fn write_catalog(&self, key: &str, payload: &str) -> AppResult<()>;
+}
+
 /// 用户设置与正文恢复字典端口。
 #[async_trait]
 pub(crate) trait SettingsStore: Send + Sync {

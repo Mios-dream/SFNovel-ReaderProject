@@ -86,6 +86,8 @@ export function createRemoteDesk({
   const remoteMediaDetecting = ref(false);
   const remoteFavoriteKeys = ref<Set<string>>(new Set());
   const remoteFavoriteLoading = ref("");
+  /** 当前会话归属的详情页：远端详情或本地书籍详情。 */
+  const sessionView = ref<"remoteDetail" | "libraryDetail">("remoteDetail");
 
   const detailCache = new Map<string, Novel>();
   const detailRequests = new Map<string, Promise<Novel>>();
@@ -94,6 +96,7 @@ export function createRemoteDesk({
 
   /** 会话是否处于活动状态；与路由无关，进入/离开时显式维护。 */
   let sessionActive = false;
+  let localSessionKey = "";
   let bookRequest = 0;
   let generation = 0;
 
@@ -186,8 +189,7 @@ export function createRemoteDesk({
     (authenticated) => {
       remoteFavoriteKeys.value = new Set();
       remoteFavoriteLoading.value = "";
-      if (authenticated && currentView() === "remoteDetail")
-        void loadRemoteFavorites();
+      if (authenticated && sessionActive) void loadRemoteFavorites();
     },
   );
 
@@ -214,6 +216,7 @@ export function createRemoteDesk({
   }
 
   function fetchDetail(novel: Novel, requestGeneration: number) {
+    if (novel.novelId <= 0) return Promise.resolve(novel);
     const key = remoteDetailKey(novel);
     const cached = detailCache.get(key);
     if (cached) return Promise.resolve(cached);
@@ -291,6 +294,7 @@ export function createRemoteDesk({
 
   function clearSession() {
     sessionActive = false;
+    localSessionKey = "";
     bookRequest += 1;
     generation += 1;
     remoteBookLoading.value = false;
@@ -300,28 +304,15 @@ export function createRemoteDesk({
   }
 
   /**
-   * 打开远端作品详情。
-   * @param preserveMedia 切换内容形态时保留当前会话与缓存。
+   * 拉取当前作品详情，并探测同一作品的有声与漫画变体。
+   * @param preserveMedia 切换内容形态时跳过变体探测。
    */
-  async function open(novel: Novel, preserveMedia = false) {
-    if (!preserveMedia && currentView() !== "remoteDetail") {
-      returnViews.remoteDetail.value = currentView();
-    }
-    if (!preserveMedia) {
-      clearSession();
-      sessionActive = true;
-    }
-    const requestGeneration = preserveMedia ? generation : ++generation;
-    const request = ++bookRequest;
-    remoteBook.value = novel;
-    if (!preserveMedia) {
-      void pushView("remoteDetail");
-      void loadRemoteFavorites();
-      remoteMedia.value = { [remoteMediaType(novel)]: novel };
-      remoteMediaDetecting.value = true;
-    } else {
-      remoteMediaDetecting.value = false;
-    }
+  async function hydrateSession(
+    novel: Novel,
+    requestGeneration: number,
+    request: number,
+    preserveMedia: boolean,
+  ) {
     const cached = detailCache.get(remoteDetailKey(novel));
     remoteBookLoading.value = !cached;
     try {
@@ -334,7 +325,8 @@ export function createRemoteDesk({
         };
       }
     } catch (error) {
-      if (request === bookRequest)
+      // 本地详情已有本地元数据可用，远端详情只做增强，离线失败不打扰用户。
+      if (request === bookRequest && sessionView.value !== "libraryDetail")
         notify(nativeErrorMessage(error, "读取作品详情失败"), "error");
     } finally {
       if (request === bookRequest) remoteBookLoading.value = false;
@@ -360,6 +352,65 @@ export function createRemoteDesk({
     }
   }
 
+  /**
+   * 打开远端作品详情。
+   * @param preserveMedia 切换内容形态时保留当前会话与缓存。
+   */
+  async function open(novel: Novel, preserveMedia = false) {
+    if (!preserveMedia && currentView() !== "remoteDetail") {
+      returnViews.remoteDetail.value = currentView();
+    }
+    if (!preserveMedia) {
+      clearSession();
+      sessionActive = true;
+      sessionView.value = "remoteDetail";
+    }
+    const requestGeneration = preserveMedia ? generation : ++generation;
+    const request = ++bookRequest;
+    remoteBook.value = novel;
+    if (!preserveMedia) {
+      void pushView("remoteDetail");
+      void loadRemoteFavorites();
+      remoteMedia.value = { [remoteMediaType(novel)]: novel };
+      remoteMediaDetecting.value = true;
+    } else {
+      remoteMediaDetecting.value = false;
+    }
+    await hydrateSession(novel, requestGeneration, request, preserveMedia);
+  }
+
+  /**
+   * 打开本地书籍详情会话。
+   *
+   * 与远端详情共用作品详情、媒体探测、收藏与评论数据，但不跳转路由；同一本书
+   * 的会话已存在时直接复用，避免从阅读页或评论页返回时丢失当前内容形态。
+   */
+  async function openLocalDetail(
+    key: string,
+    novel: Novel,
+    seedMedia?: RemoteMedia,
+  ) {
+    if (
+      sessionActive &&
+      sessionView.value === "libraryDetail" &&
+      localSessionKey === key
+    )
+      return;
+    clearSession();
+    sessionActive = true;
+    sessionView.value = "libraryDetail";
+    localSessionKey = key;
+    const requestGeneration = ++generation;
+    const request = ++bookRequest;
+    remoteBook.value = novel;
+    void loadRemoteFavorites();
+    remoteMedia.value = seedMedia
+      ? { ...seedMedia, [remoteMediaType(novel)]: novel }
+      : { [remoteMediaType(novel)]: novel };
+    remoteMediaDetecting.value = true;
+    await hydrateSession(novel, requestGeneration, request, false);
+  }
+
   function selectMedia(media: MediaType) {
     const target = remoteMedia.value[media];
     if (target) void open(target, true);
@@ -376,10 +427,12 @@ export function createRemoteDesk({
     remoteBookLoading,
     remoteMedia,
     remoteMediaDetecting,
+    sessionView,
     isRemoteFavorite,
     isRemoteFavoriteLoading,
     toggleRemoteFavorite,
     openRemoteBookDetail: open,
+    openLocalBookDetail: openLocalDetail,
     closeRemoteBookDetail: close,
     selectRemoteMedia: selectMedia,
     resolveDetail,
