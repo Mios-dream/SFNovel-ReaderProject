@@ -43,9 +43,6 @@ html.modal-open body {
   overscroll-behavior: contain;
   outline: none;
 }
-[data-modal-layer] * {
-  overscroll-behavior: contain;
-}
 
 * {
   box-sizing: border-box;

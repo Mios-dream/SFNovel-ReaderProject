@@ -104,19 +104,7 @@ function balance(value: number | null) {
             ><strong>{{ balance(profile.monthlyTicket) }}</strong>
           </article>
         </div>
-        <button
-          class="ticket-book-entry"
-          :disabled="!auth.appAuthenticated"
-          :title="
-            auth.appAuthenticated
-              ? '查看月票投递记录与纪念票'
-              : '连接 App 登录后可查看'
-          "
-          @click="emit('openTicketBook')"
-        >
-          <Ticket :size="17" /><span>月票纪念册</span
-          ><ChevronRight :size="15" />
-        </button>
+
         <div v-if="profile.vipDetailsAvailable" class="membership">
           <CircleUserRound :size="17" /><span>VIP 等级</span
           ><strong>{{
@@ -134,6 +122,18 @@ function balance(value: number | null) {
         <CircleUserRound :size="28" />
         <p>{{ error || "暂未获取到账号资料" }}</p>
       </div>
+      <button
+        class="ticket-book-entry"
+        :disabled="!auth.appAuthenticated"
+        :title="
+          auth.appAuthenticated
+            ? '查看月票投递记录与纪念票'
+            : '连接 App 登录后可查看'
+        "
+        @click="emit('openTicketBook')"
+      >
+        <Ticket :size="17" /><span>月票纪念册</span><ChevronRight :size="15" />
+      </button>
       <section class="credential-summary" aria-label="登录凭证状态">
         <strong>登录状态</strong>
         <div class="credential-icons">
