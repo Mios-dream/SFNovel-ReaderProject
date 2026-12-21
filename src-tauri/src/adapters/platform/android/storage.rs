@@ -61,6 +61,30 @@ pub(crate) async fn open_download_directory(app: &tauri::AppHandle) -> AppResult
         .map(|_| ())
 }
 
+/// 将纪念票 PNG 保存到系统相册。
+///
+/// # 参数
+/// - `app`：Tauri 应用句柄。
+/// - `file_name`：相册显示文件名。
+/// - `data_base64`：PNG 图片的标准 Base64 文本。
+pub(crate) async fn save_image_to_gallery(
+    app: &tauri::AppHandle,
+    file_name: &str,
+    data_base64: &str,
+) -> AppResult<()> {
+    call_auth::<Value, _>(
+        app,
+        "saveImageToGallery",
+        serde_json::json!({
+            "fileName": file_name,
+            "dataBase64": data_base64,
+        }),
+        "无法保存纪念票到相册",
+    )
+    .await
+    .map(|_| ())
+}
+
 /// 把临时导出文件写入系统保存位置。
 ///
 /// # 参数

@@ -3,15 +3,19 @@ package com.sansan.sf_novel_flow
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebSettings
@@ -32,6 +36,9 @@ class WriteSessionCookieArgs { lateinit var cookie: String }
 
 @InvokeArg
 class WriteExportToUriArgs { lateinit var sourcePath: String; lateinit var uri: String }
+
+@InvokeArg
+class SaveTicketImageArgs { lateinit var fileName: String; lateinit var dataBase64: String }
 
 @InvokeArg
 class SetAutoSigninArgs { var enabled: Boolean = false }
@@ -397,6 +404,80 @@ class SfacgAuthPlugin(private val activity: Activity) : Plugin(activity) {
             } ?: throw java.io.IOException("无法打开系统保存位置")
             invoke.resolve()
         } catch (error: Exception) { invoke.reject(error.message ?: "无法写入系统保存位置") }
+    }
+
+    @Command
+    fun saveImageToGallery(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(SaveTicketImageArgs::class.java)
+            val bytes = Base64.decode(args.dataBase64, Base64.DEFAULT)
+            val rawName = args.fileName
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .replace("..", "_")
+                .trim()
+                .ifEmpty { "月票纪念票" }
+            val fileName = if (rawName.endsWith(".png", ignoreCase = true)) rawName else "$rawName.png"
+            val resolver = activity.contentResolver
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(
+                        MediaStore.Images.Media.RELATIVE_PATH,
+                        "${Environment.DIRECTORY_PICTURES}/SF Novel Flow",
+                    )
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val uri = resolver.insert(collection, values)
+                    ?: throw java.io.IOException("无法创建相册图片")
+                try {
+                    resolver.openOutputStream(uri)?.use { output -> output.write(bytes) }
+                        ?: throw java.io.IOException("无法写入相册图片")
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } catch (error: Exception) {
+                    resolver.delete(uri, null, null)
+                    throw error
+                }
+                invoke.resolve()
+            } else {
+                if (ContextCompat.checkSelfPermission(
+                        activity,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    invoke.reject("保存到相册需要存储权限，请先在应用设置中允许")
+                    return
+                }
+                val directory = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    "SF Novel Flow",
+                )
+                if (!directory.exists() && !directory.mkdirs()) {
+                    throw java.io.IOException("无法创建相册目录")
+                }
+                var target = File(directory, fileName)
+                var suffix = 1
+                while (target.exists()) {
+                    val stem = fileName.removeSuffix(".png")
+                    target = File(directory, "${stem}_$suffix.png")
+                    suffix += 1
+                }
+                target.writeBytes(bytes)
+                MediaScannerConnection.scanFile(
+                    activity,
+                    arrayOf(target.absolutePath),
+                    arrayOf("image/png"),
+                    null,
+                )
+                invoke.resolve()
+            }
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "无法保存纪念票到相册")
+        }
     }
 
     @Command

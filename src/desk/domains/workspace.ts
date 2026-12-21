@@ -95,6 +95,7 @@ export function createWorkspaceDesk({
     bookshelf: () => {},
     library: () => {},
     comments: () => void navigate(commentsOrigin.view, commentsOrigin.bookName),
+    ticketBook: () => void navigate(returnViews.ticketBook.value),
     remoteDetail: () => remote.closeRemoteBookDetail(),
     libraryDetail: () => void navigate("library"),
     reader: leaveReader,

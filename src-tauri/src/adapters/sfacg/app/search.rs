@@ -1,7 +1,7 @@
 use super::error::AppApiError;
 use super::parsing::{json_bool_field, json_i64_field, json_text_field, parse_tags};
 use super::AppClient;
-use crate::domain::catalog::SearchNovel;
+use crate::domain::catalog::{NovelCoverOption, SearchNovel};
 use serde_json::Value;
 
 impl AppClient {
@@ -65,6 +65,7 @@ pub(super) fn search_novel(item: &Value, kind: &str) -> Option<SearchNovel> {
             ],
         )
         .unwrap_or_default(),
+        covers: cover_options(item, kind),
         last_update_time: json_text_field(item, &["lastUpdateTime"]).unwrap_or_default(),
         bookshelf_name: None,
         bookshelf_type: Some(kind.to_string()),
@@ -89,6 +90,63 @@ pub(super) fn search_novel(item: &Value, kind: &str) -> Option<SearchNovel> {
         character_count: json_i64_field(item, &["charCount"]),
         latest_chapter_title: json_text_field(item, &["latestChapterTitle"]),
     })
+}
+
+/// 按媒体类型提取不同比例的封面，并按竖版、横版、方形去重。
+fn cover_options(item: &Value, kind: &str) -> Vec<NovelCoverOption> {
+    let fields: &[(&str, &[&str])] = match kind {
+        "audio" => &[
+            (
+                "portrait",
+                &["coverMedium", "albumCover", "cover", "novelCover"],
+            ),
+            ("banner", &["coverBig", "bgBanner"]),
+        ],
+        "comic" => &[
+            (
+                "portrait",
+                &[
+                    "comicCover",
+                    "coverBig",
+                    "coverMedium",
+                    "coverSmall",
+                    "novelCover",
+                    "cover",
+                ],
+            ),
+            ("banner", &["bgBanner", "bigBgBanner"]),
+        ],
+        _ => &[
+            (
+                "portrait",
+                &[
+                    "novelCover",
+                    "coverBig",
+                    "coverMedium",
+                    "coverSmall",
+                    "cover",
+                ],
+            ),
+            ("banner", &["bgBanner", "bigBgBanner"]),
+        ],
+    };
+    let mut covers = Vec::new();
+    for (cover_kind, keys) in fields {
+        let Some(url) = json_text_field(item, keys) else {
+            continue;
+        };
+        if covers
+            .iter()
+            .any(|cover: &NovelCoverOption| cover.url == url)
+        {
+            continue;
+        }
+        covers.push(NovelCoverOption {
+            url,
+            kind: (*cover_kind).to_string(),
+        });
+    }
+    covers
 }
 
 #[cfg(test)]
@@ -143,5 +201,42 @@ mod tests {
 
         assert_eq!(novel.novel_name, "未命名作品");
         assert_eq!(novel.author_name, "未知作者");
+    }
+
+    #[test]
+    fn collects_audio_covers_without_square_player_cover() {
+        let item = json!({
+            "novelId": 21,
+            "albumId": 31,
+            "name": "专辑",
+            "coverMedium": "https://img/portrait.jpg",
+            "coverBig": "https://img/banner.jpg",
+            "coverSmall": "https://img/square.jpg"
+        });
+
+        let novel = search_novel(&item, "audio").expect("应解析出有声条目");
+        let kinds: Vec<&str> = novel.covers.iter().map(|c| c.kind.as_str()).collect();
+        let urls: Vec<&str> = novel.covers.iter().map(|c| c.url.as_str()).collect();
+
+        assert_eq!(kinds, vec!["portrait", "banner"]);
+        assert_eq!(
+            urls,
+            vec!["https://img/portrait.jpg", "https://img/banner.jpg"]
+        );
+    }
+
+    #[test]
+    fn collects_novel_banner_when_present() {
+        let item = json!({
+            "novelId": 7,
+            "novelName": "作品",
+            "novelCover": "https://img/cover.jpg",
+            "bgBanner": "https://img/banner.jpg"
+        });
+
+        let novel = search_novel(&item, "novel").expect("应解析");
+        let kinds: Vec<&str> = novel.covers.iter().map(|c| c.kind.as_str()).collect();
+
+        assert_eq!(kinds, vec!["portrait", "banner"]);
     }
 }

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import {
   CalendarCheck2,
+  ChevronRight,
   CircleUserRound,
   Flame,
   Globe2,
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   close: [];
   logout: [];
   manageConnections: [];
+  openTicketBook: [];
   signin: [];
 }>();
 const avatarFailed = ref(false);
@@ -102,6 +104,19 @@ function balance(value: number | null) {
             ><strong>{{ balance(profile.monthlyTicket) }}</strong>
           </article>
         </div>
+        <button
+          class="ticket-book-entry"
+          :disabled="!auth.appAuthenticated"
+          :title="
+            auth.appAuthenticated
+              ? '查看月票投递记录与纪念票'
+              : '连接 App 登录后可查看'
+          "
+          @click="emit('openTicketBook')"
+        >
+          <Ticket :size="17" /><span>月票纪念册</span
+          ><ChevronRight :size="15" />
+        </button>
         <div v-if="profile.vipDetailsAvailable" class="membership">
           <CircleUserRound :size="17" /><span>VIP 等级</span
           ><strong>{{
@@ -242,6 +257,45 @@ function balance(value: number | null) {
     sans-serif;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ticket-book-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid #f2dacd;
+  border-radius: 10px;
+  color: #8a655b;
+  background: #fff9f5;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease;
+}
+.ticket-book-entry svg {
+  color: var(--theme-color-dark);
+}
+.ticket-book-entry svg:last-child {
+  margin-left: auto;
+  color: #bca297;
+}
+.ticket-book-entry:hover:not(:disabled) {
+  border-color: #eac0aa;
+  background: #fff0e7;
+}
+.ticket-book-entry:disabled {
+  cursor: not-allowed;
+  border-color: #eadbd4;
+  color: #b49b92;
+  background: #f7efeb;
+}
+.ticket-book-entry:disabled svg {
+  color: #c9b4ab;
 }
 .membership {
   display: flex;

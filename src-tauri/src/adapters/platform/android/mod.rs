@@ -37,7 +37,7 @@ pub(crate) use session::{
 };
 pub(crate) use storage::{
     ensure_app_files_dir, ensure_external_storage_access, open_download_directory,
-    write_export_to_uri,
+    save_image_to_gallery, write_export_to_uri,
 };
 
 /// 认证插件在进程内的注册状态。

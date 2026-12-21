@@ -9,6 +9,7 @@ import SigninModal from "./SigninModal.vue";
 import UpdateModal from "./UpdateModal.vue";
 
 import { useAuth, useJobs, useLibrary, usePicker, useSettings, useUpdater } from "../desk";
+import { pushTicketBook } from "../desk/navigation";
 import { formatMonthDay } from "../utils/format";
 
 const auth = useAuth();
@@ -18,6 +19,10 @@ const picker = usePicker();
 const settings = useSettings();
 const updater = useUpdater();
 
+function openTicketBook() {
+  auth.accountOpen.value = false;
+  void pushTicketBook();
+}
 </script>
 
 <template>
@@ -69,6 +74,7 @@ const updater = useUpdater();
     @logout="auth.logout"
     @signin="auth.openSignin"
     @manage-connections="auth.manageConnections"
+    @open-ticket-book="openTicketBook"
   />
   <SigninModal
     :open="auth.signinOpen.value"

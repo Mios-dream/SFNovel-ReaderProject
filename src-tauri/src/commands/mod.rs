@@ -32,4 +32,5 @@ pub(crate) mod platform;
 pub(crate) mod reading;
 pub(crate) mod signin;
 pub(crate) mod settings;
+pub(crate) mod tickets;
 pub(crate) mod updates;

@@ -21,6 +21,7 @@ use crate::domain::content::{ApiChapterContent, ImageAsset, TextChapter, TextOri
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::ids::{validate_chapter_id, validate_comic_id, NovelId};
 use crate::domain::signin::{SigninContinueDays, SigninDay, SigninReward, SigninWeekItem};
+use crate::domain::ticket::TicketLog;
 use async_trait::async_trait;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -440,6 +441,13 @@ impl RemoteGateway for SfSource {
     async fn signin_rewards(&self) -> AppResult<Vec<SigninReward>> {
         self.require_app("签到")?
             .get_signin_rewards()
+            .await
+            .map_err(AppError::from)
+    }
+
+    async fn ticket_logs(&self, page: i64, size: i64) -> AppResult<Vec<TicketLog>> {
+        self.require_app("月票纪念册")?
+            .ticket_logs(page, size)
             .await
             .map_err(AppError::from)
     }

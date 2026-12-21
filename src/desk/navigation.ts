@@ -13,6 +13,9 @@ import type { ViewName } from "../types";
 /** 评论区挂在作品详情路径下，但返回链上是独立一层。 */
 export const COMMENTS_PATH = "/remote-book/comments";
 
+/** 月票纪念册是独立页面，返回时回到打开它的页面。 */
+export const TICKET_BOOK_PATH = "/ticket-book";
+
 /**
  * 返回链上的层。
  *
@@ -20,7 +23,7 @@ export const COMMENTS_PATH = "/remote-book/comments";
  * 区单独参与路由层判定，但不进入侧栏枚举。新增一层只需在这里加一个成员，并在
  * `workspace` 的返回表里补一行。
  */
-export type RouteLayer = ViewName | "comments";
+export type RouteLayer = ViewName | "comments" | "ticketBook";
 
 /** 视图与路径的唯一映射；`libraryDetail` 的地址带书名，单独按前缀识别。 */
 const VIEW_PATHS: Record<Exclude<ViewName, "libraryDetail">, string> = {
@@ -79,8 +82,17 @@ export function currentView(): ViewName {
  * 需要），前者把它当独立一层（返回手势需要）。其余层两者一致。
  */
 export function currentLayer(): RouteLayer {
-  if (router.currentRoute.value.path === COMMENTS_PATH) return "comments";
+  const { path } = router.currentRoute.value;
+  if (path === COMMENTS_PATH) return "comments";
+  if (path === TICKET_BOOK_PATH) return "ticketBook";
   return currentView();
+}
+
+/** 进入月票纪念册；记下来源页面，返回时按来源恢复。 */
+export async function pushTicketBook() {
+  if (router.currentRoute.value.path === TICKET_BOOK_PATH) return;
+  returnViews.ticketBook.value = currentView();
+  await router.push(TICKET_BOOK_PATH);
 }
 
 type CommentsQuery = { tab: string; comment?: string };
@@ -113,4 +125,5 @@ export async function pushView(view: ViewName, bookName?: string) {
 export const returnViews = {
   remoteDetail: ref<ViewName>("bookshelf"),
   online: ref<ViewName>("remoteDetail"),
+  ticketBook: ref<ViewName>("discover"),
 };

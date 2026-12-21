@@ -10,6 +10,15 @@ export type ViewName =
   | "audioPlayer";
 export type ReaderSource = "local" | "online";
 
+/** 封面比例类型：竖版或横版。 */
+export type NovelCoverKind = "portrait" | "banner";
+
+/** 接口返回的一个可选封面。 */
+export type NovelCoverOption = {
+  url: string;
+  kind: NovelCoverKind;
+};
+
 export type Novel = {
   novelId: number;
   /** Source-specific ID: an album ID for audio and comic ID for comics. */
@@ -17,6 +26,7 @@ export type Novel = {
   novelName: string;
   authorName: string;
   novelCover: string;
+  covers?: NovelCoverOption[];
   lastUpdateTime: string;
   bookshelfName?: string;
   bookshelfType?: "novel" | "audio" | "comic";
@@ -350,3 +360,32 @@ export type MediaType = "novel" | "audio" | "comic";
 
 /** 阅读器的排版方式：纵向滚动或分页。 */
 export type DisplayMode = "vertical" | "paged";
+
+/** 月票投递记录中的一条原始记录。 */
+export type TicketLog = {
+  /** 带媒体前缀的作品名称，例如 `轻小说-标题`。 */
+  novelName: string;
+  /** 本次投递的月票张数。 */
+  num: number;
+  /** 投递时间，格式为 `YYYY-MM-DDTHH:MM:SS`。 */
+  logDate: string;
+};
+
+/** 月票纪念册中按作品与媒体类型聚合后的一条记录。 */
+export type TicketWork = {
+  key: string;
+  title: string;
+  mediaType: MediaType;
+  totalTickets: number;
+  firstDate: string;
+  lastDate: string;
+  /** 按首次投递时间确定的稳定纪念编号，从 1 开始。 */
+  number: number;
+};
+
+/** 通过搜索接口补充的作品封面、作者与多比例封面信息。 */
+export type TicketWorkResolution = {
+  cover?: string;
+  author?: string;
+  covers?: NovelCoverOption[];
+};

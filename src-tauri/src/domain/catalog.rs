@@ -3,6 +3,16 @@
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+/// 一个可选封面；不同字段的封面比例不同。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NovelCoverOption {
+    /// 封面地址。
+    pub(crate) url: String,
+    /// 封面形态：`portrait` 竖版、`banner` 横版。
+    pub(crate) kind: String,
+}
+
 /// 搜索命令返回给渲染进程的一条公开作品记录。
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +28,9 @@ pub(crate) struct SearchNovel {
     pub(crate) author_name: String,
     /// 封面地址。
     pub(crate) novel_cover: String,
+    /// 上游返回的全部封面，按竖版、横版、方形去重排列。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) covers: Vec<NovelCoverOption>,
     /// 上游给出的最近更新时间。
     pub(crate) last_update_time: String,
     /// 条目所在书架的名称。

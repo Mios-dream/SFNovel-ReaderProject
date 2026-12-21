@@ -17,6 +17,7 @@ use crate::domain::library::{
 };
 use crate::domain::settings::{AppSettings, ContentDictionaryResult};
 use crate::domain::signin::{SigninContinueDays, SigninDay, SigninReward, SigninWeekItem};
+use crate::domain::ticket::TicketLog;
 use async_trait::async_trait;
 use std::collections::{HashMap, HashSet};
 
@@ -93,6 +94,8 @@ pub(crate) trait RemoteGateway: Send + Sync {
     async fn signin_week(&self) -> AppResult<Vec<SigninWeekItem>>;
     /// 读取签到奖励记录。
     async fn signin_rewards(&self) -> AppResult<Vec<SigninReward>>;
+    /// 读取指定页的月票投递记录。
+    async fn ticket_logs(&self, page: i64, size: i64) -> AppResult<Vec<TicketLog>>;
     /// 提交指定日期的签到。
     async fn submit_signin(&self, date: &str) -> AppResult<()>;
     /// 领取指定配置的签到奖励。
