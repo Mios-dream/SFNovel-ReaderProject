@@ -1,4 +1,6 @@
 新的功能更新：
 
-1. 添加cookie登录。
-1. 添加多端登录支持，支持官方app，电脑，手机 三端同时在线。详情查看[MULTI-DEVICE-LOGIN.md](https://github.com/Mios-dream/SFNovel-ReaderProject/blob/main/docs/MULTI-DEVICE-LOGIN.md)。
+1. 添加月票纪念册功能，可以在账号弹窗进入。
+2. 优化书籍详情页，现在本地书籍和远程同步
+3. 修复导出小说时，小说插图没有被导出的问题。(#7)
+4. 修复部分弹窗页面无法滚动的问题。
