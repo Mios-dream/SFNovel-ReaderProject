@@ -1,7 +1,6 @@
 # SFACG Android API 调用手册
 
-> 接口声明依据 `com.sfacg` **5.0.36** 运行内存转储的解密 DEX 反编译源码
-> 该清单是旧版快照，不代表 `5.2.84`
+> 本接口文档只针对 **5.0.36**
 
 ## 先看这里
 
@@ -950,13 +949,3 @@ GET /search/hotwords?searchtype=...&page=0&size=20
 |  41 | `postAppSkinPreOrder`                 | 预购 App 装扮         | `POST /AppSkin/{id}/PreOrder`             | id:路径:long                                                                                                                    | -                                    |
 |  42 | `postUserWelfareItem`                 | 提交用户福利项目      | `POST /user/welfare/item`                 | type:查询:String                                                                                                                | -                                    |
 |  43 | `updateUserSkinStatus`                | 更新用户装扮状态      | `PUT /AppSkin/Record`                     | Body:HashMap<String,Object>                                                                                                     | JSON 对象；具体字段按 App 调用点填写 |
-
-## 覆盖范围与限制
-
-- 覆盖 `com.sf.api` 下 16 个 Retrofit 接口类的全部声明。微信、阿里云 OSS/NLS、
-  腾讯云 TTS、SignalR、广告/推送 SDK、CDN 的私有协议不在本文范围。
-- 反编译只保留接口注解，不含服务端参数校验、枚举和响应 Schema；未给出 Body 字段的接口，
-  必须结合真实调用点或抓包。
-- `WeixinApi` 是相对路径，实际主机可能不是 `api.sfacg.com`，未实测前不要直接拼接。
-- 作者端、支付、卡牌、抽奖、红包、删除等接口可能要求额外权限、实名、设备或验证码；
-  接口存在不等于账号有权调用。
