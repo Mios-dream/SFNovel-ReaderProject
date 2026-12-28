@@ -25,8 +25,10 @@ const props = withDefaults(
     subtitle?: string;
     /** 需要自己接管滚动容器时传入（虚拟列表要把容器当窗口）。 */
     bodyRef?: (element: HTMLElement | null) => void;
+    /** 深色外观，供阅读器夜间模式使用。 */
+    dark?: boolean;
   }>(),
-  { align: "end", size: "list" },
+  { align: "end", size: "list", dark: false },
 );
 const emit = defineEmits<{ close: []; scroll: [] }>();
 
@@ -41,7 +43,7 @@ function setBody(element: Element | ComponentPublicInstance | null) {
   <ModalShell :open="open" :align="align" @close="emit('close')">
     <section
       class="drawer"
-      :class="[`drawer--${align}`, `drawer--${size}`]"
+      :class="[`drawer--${align}`, `drawer--${size}`, { 'drawer--dark': dark }]"
       role="dialog"
       aria-modal="true"
       :aria-labelledby="titleId"
@@ -207,6 +209,49 @@ function setBody(element: Element | ComponentPublicInstance | null) {
   padding-bottom: env(safe-area-inset-bottom);
 }
 
+.drawer--dark {
+  --directory-group-color: #b5b3ad;
+  border-color: #3b3a37;
+  background: #191918;
+  color: #d5d3cc;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55);
+}
+.drawer--dark .drawer-handle {
+  background: #494844;
+}
+.drawer--dark .drawer-header {
+  border-bottom-color: #2a2a28;
+}
+.drawer--dark .drawer-title small {
+  color: #b5b3ad;
+}
+.drawer--dark .drawer-title h2 {
+  color: #eeeeec;
+}
+.drawer--dark .drawer-close {
+  color: #b5b3ad;
+  background: #2a2a28;
+}
+.drawer--dark .drawer-close:hover {
+  color: #fff;
+  background: var(--theme-color);
+}
+.drawer--dark :deep(.drawer-state) {
+  color: #b5b3ad;
+}
+.drawer--dark :deep(.drawer-state.error) {
+  color: #f08a71;
+}
+.drawer--dark :deep(.drawer-state button) {
+  border-color: rgba(235, 159, 115, 0.45);
+  color: #eb9f73;
+  background: #222221;
+}
+.drawer--dark :deep(.drawer-state button:hover) {
+  color: #191918;
+  background: #eb9f73;
+}
+
 @media (max-width: 900px) {
   .drawer--end,
   .drawer--end.drawer--detail {
@@ -218,6 +263,10 @@ function setBody(element: Element | ComponentPublicInstance | null) {
     border-bottom: 0;
     border-left: 0;
     border-radius: 24px 24px 0 0;
+  }
+  .drawer--end.drawer--dark,
+  .drawer--end.drawer--detail.drawer--dark {
+    border-color: #3b3a37;
   }
   .drawer--end .drawer-handle {
     display: block;

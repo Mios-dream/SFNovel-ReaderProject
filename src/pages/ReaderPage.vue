@@ -16,8 +16,11 @@ import {
   ListTree,
   LoaderCircle,
   LockKeyholeOpen,
-  ScrollText,
   MapPin,
+  ScrollText,
+  Sun,
+  SunDim,
+  SunMoon,
 } from "@lucide/vue";
 import { useRouter } from "vue-router";
 import {
@@ -30,6 +33,12 @@ import {
   parseOnlineChapterParts,
 } from "../reader/chapterParts";
 import type { DisplayMode } from "../types";
+import {
+  APP_CACHE_KEYS,
+  readReadingProgress,
+  readingProgressKey,
+  writeReadingProgress,
+} from "../utils/cache";
 import { asRecord, readPreference, writePreference } from "../utils/preferences";
 import DrawerShell from "../components/DrawerShell.vue";
 import DirectoryGroupTitle, {
@@ -46,31 +55,108 @@ const library = useLibrary();
 const reading = useOnline();
 const workspace = useWorkspace();
 
-type ReaderPanel = "font" | "mode";
+type ReaderPanel = "font" | "mode" | "appearance";
+type ReaderTheme = "paper" | "gray" | "parchment" | "sage" | "night";
 
-const READER_PREFERENCES_KEY = "sf-novel-flow.reader-preferences";
+type ReaderThemePreset = {
+  id: ReaderTheme;
+  label: string;
+  background: string;
+  surface: string;
+  border: string;
+  ink: string;
+  muted: string;
+  dark: boolean;
+};
+
+const READER_PREFERENCES_KEY = APP_CACHE_KEYS.readerPreferences;
 const MIN_FONT_SIZE = 14;
 const MAX_FONT_SIZE = 24;
+const MIN_BRIGHTNESS = 40;
+const MAX_BRIGHTNESS = 100;
 const lineHeightOptions = [
   { value: 1.7, label: "紧凑" },
   { value: 2, label: "标准" },
   { value: 2.3, label: "宽松" },
 ] as const;
 
+const readerThemes: readonly ReaderThemePreset[] = [
+  {
+    id: "paper",
+    label: "暖纸",
+    background: "#fcede6",
+    surface: "rgba(255, 250, 247, 0.76)",
+    border: "rgba(224, 176, 154, 0.56)",
+    ink: "#553b37",
+    muted: "#987972",
+    dark: false,
+  },
+  {
+    id: "gray",
+    label: "灰白",
+    background: "#efeeec",
+    surface: "#f6f5f3",
+    border: "#dfdedb",
+    ink: "#2d2c2b",
+    muted: "#706e6b",
+    dark: false,
+  },
+  {
+    id: "parchment",
+    label: "羊皮",
+    background: "#f3ebd8",
+    surface: "#f9f3e5",
+    border: "#dfd3ba",
+    ink: "#4a3f30",
+    muted: "#877a66",
+    dark: false,
+  },
+  {
+    id: "sage",
+    label: "青绿",
+    background: "#e1ede3",
+    surface: "#edf5ee",
+    border: "#c4d9c8",
+    ink: "#2d3f33",
+    muted: "#647a6b",
+    dark: false,
+  },
+  {
+    id: "night",
+    label: "夜间",
+    background: "#191918",
+    surface: "#222221",
+    border: "#3b3a37",
+    ink: "#d5d3cc",
+    muted: "#b5b3ad",
+    dark: true,
+  },
+];
+
 type ReaderPreferences = {
   displayMode: DisplayMode;
   fontSize: number;
   lineHeight: number;
+  theme: ReaderTheme;
+  eyeCare: boolean;
+  brightness: number;
 };
 
 const defaultReaderPreferences: ReaderPreferences = {
   displayMode: "paged",
   fontSize: typeof window !== "undefined" && window.innerWidth <= 760 ? 15 : 16,
   lineHeight: 2,
+  theme: "paper",
+  eyeCare: false,
+  brightness: MAX_BRIGHTNESS,
 };
 
 function clampFontSize(value: number) {
   return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, value));
+}
+
+function clampBrightness(value: number) {
+  return Math.min(MAX_BRIGHTNESS, Math.max(MIN_BRIGHTNESS, value));
 }
 
 /** 校验存量偏好：选项集合变化后旧值要被丢弃，而不是带进渲染。 */
@@ -88,6 +174,17 @@ function sanitizeReaderPreferences(raw: unknown): ReaderPreferences {
     lineHeight:
       lineHeightOptions.find((option) => option.value === parsed.lineHeight)
         ?.value ?? defaultReaderPreferences.lineHeight,
+    theme:
+      readerThemes.find((option) => option.id === parsed.theme)?.id ??
+      defaultReaderPreferences.theme,
+    eyeCare:
+      typeof parsed.eyeCare === "boolean"
+        ? parsed.eyeCare
+        : defaultReaderPreferences.eyeCare,
+    brightness:
+      typeof parsed.brightness === "number" && Number.isFinite(parsed.brightness)
+        ? clampBrightness(Math.round(parsed.brightness))
+        : defaultReaderPreferences.brightness,
   };
 }
 
@@ -211,8 +308,43 @@ const directoryWindow = computed(() => {
     bottom: offsets[rows.length] - offsets[to],
   };
 });
+type VerticalChapterItem = {
+  id: number;
+  title: string;
+  volume?: string;
+  parts: ReaderChapterPart[];
+};
+
+const VERTICAL_STREAM_LIMIT = 10;
+const verticalChapters = ref<VerticalChapterItem[]>([]);
+const activeVerticalChapterId = ref<number>();
+const loadingNextVertical = ref(false);
+const loadingPrevVertical = ref(false);
+let verticalStreamToken = 0;
+let lastVerticalScrollTop = 0;
+let progressSaveTimer: number | undefined;
+
+const bookProgressKey = computed(() => {
+  if (online.value) {
+    const novelId = reading.onlineBook.value?.novelId;
+    return novelId ? readingProgressKey("online", novelId) : "";
+  }
+  const name = book.value?.name;
+  return name ? readingProgressKey("local", name) : "";
+});
+
+const activeChapter = computed(() => {
+  if (displayMode.value === "vertical" && activeVerticalChapterId.value) {
+    const found = verticalChapters.value.find(
+      (item) => item.id === activeVerticalChapterId.value,
+    );
+    if (found) return found;
+  }
+  return chapter.value;
+});
+
 const chapterIndex = computed(() =>
-  chapters.value.findIndex((item) => item.id === chapter.value?.id),
+  chapters.value.findIndex((item) => item.id === activeChapter.value?.id),
 );
 const previousChapter = computed(() => chapters.value[chapterIndex.value - 1]);
 const nextChapter = computed(() => chapters.value[chapterIndex.value + 1]);
@@ -223,6 +355,29 @@ const initialPreferences = readReaderPreferences();
 const displayMode = ref<DisplayMode>(initialPreferences.displayMode);
 const fontSize = ref(initialPreferences.fontSize);
 const lineHeight = ref(initialPreferences.lineHeight);
+const theme = ref<ReaderTheme>(initialPreferences.theme);
+const eyeCare = ref(initialPreferences.eyeCare);
+const brightness = ref(initialPreferences.brightness);
+const currentTheme = computed(
+  () => readerThemes.find((item) => item.id === theme.value) ?? readerThemes[0],
+);
+const isDark = computed(() => currentTheme.value.dark);
+const readerThemeVars = computed(() => ({
+  "--reader-bg": currentTheme.value.background,
+  "--reader-surface": currentTheme.value.surface,
+  "--reader-border": currentTheme.value.border,
+  "--reader-ink": currentTheme.value.ink,
+  "--reader-muted": currentTheme.value.muted,
+}));
+const brightnessPercent = computed(() =>
+  Math.round(
+    ((brightness.value - MIN_BRIGHTNESS) / (MAX_BRIGHTNESS - MIN_BRIGHTNESS)) *
+      100,
+  ),
+);
+const brightnessDimOpacity = computed(() =>
+  Number(((MAX_BRIGHTNESS - brightness.value) / 100).toFixed(2)),
+);
 const activePanel = ref<ReaderPanel | null>(null);
 const verticalProgress = ref(0);
 const chapterLoading = ref(false);
@@ -280,14 +435,14 @@ function readSafeArea(side: "top" | "bottom"): number {
 
 /** 计算画布分页样式，与纵向滚动模式的 CSS 观感保持一致。 */
 function readerStyle(): ReaderStyle {
-  const root = getComputedStyle(document.documentElement);
   const mobile = window.innerWidth <= 760;
+  const preset = currentTheme.value;
   return {
     fontFamily: '"Microsoft YaHei", sans-serif',
     fontSize: fontSize.value,
     lineHeight: lineHeight.value,
-    color: root.getPropertyValue("--ink").trim() || "#553b37",
-    background: root.getPropertyValue("--background-color").trim() || "#fcede6",
+    color: preset.ink,
+    background: preset.background,
     padding: mobile
       ? {
           top: 66 + readSafeArea("top"),
@@ -363,14 +518,96 @@ async function prepareNeighbor(direction: "previous" | "next") {
   };
 }
 
+function currentVerticalChapterItem(): VerticalChapterItem | undefined {
+  if (!chapter.value) return undefined;
+  return {
+    id: chapter.value.id,
+    title: chapter.value.title,
+    volume: chapter.value.volume,
+    parts: chapterParts.value,
+  };
+}
+
+function resetVerticalStream() {
+  verticalStreamToken += 1;
+  loadingNextVertical.value = false;
+  loadingPrevVertical.value = false;
+  lastVerticalScrollTop = 0;
+  const current = currentVerticalChapterItem();
+  verticalChapters.value = current ? [current] : [];
+  activeVerticalChapterId.value = current?.id;
+}
+
+async function fetchVerticalChapter(
+  chapterId: number,
+): Promise<VerticalChapterItem | undefined> {
+  if (online.value) {
+    const payload = await reading.peekOnlineTextChapter(chapterId);
+    if (!payload) return undefined;
+    return {
+      id: payload.id,
+      title: payload.title,
+      volume: payload.volume,
+      parts: parseOnlineChapterParts(payload),
+    };
+  }
+  const content = await library.peekLocalChapter(chapterId);
+  if (!content) return undefined;
+  return {
+    id: content.id,
+    title: content.title,
+    volume: content.volume,
+    parts: parseLocalChapterParts(content.content, chapterImageSource),
+  };
+}
+
+function persistReadingProgress(immediate = false) {
+  const key = bookProgressKey.value;
+  const current = activeChapter.value;
+  if (!key || !current) return;
+  const save = () => {
+    writeReadingProgress(key, {
+      chapterId: current.id,
+      chapterTitle: current.title,
+      scrollRatio:
+        displayMode.value === "vertical" ? verticalProgress.value : 0,
+      pageIndex: displayMode.value === "paged" ? pageIndex.value : 0,
+    });
+  };
+  window.clearTimeout(progressSaveTimer);
+  if (immediate) {
+    save();
+    return;
+  }
+  progressSaveTimer = window.setTimeout(save, 250);
+}
+
+function applyVerticalScrollRatio(chapterId: number, ratio: number) {
+  const container = readerElement.value;
+  if (!container) return;
+  const section = container.querySelector<HTMLElement>(
+    `[data-chapter-id="${chapterId}"]`,
+  );
+  if (!section) return;
+  const maxOffset = Math.max(0, section.offsetHeight - container.clientHeight);
+  const targetTop = section.offsetTop + Math.round(maxOffset * ratio);
+  container.scrollTo({ top: targetTop, left: 0 });
+  lastVerticalScrollTop = container.scrollTop;
+}
+
 /**
  * 打开章节。
  * @param options.atEnd 定位到末页（从下一章回退时）。
  * @param options.adopt 沿用边界滑动时已显示的相邻章节位图，避免闪动。
+ * @param options.restoreProgress 是否尝试恢复该章缓存的页码或滚动位置。
  */
 async function openChapter(
   chapterId?: number,
-  options: { atEnd?: boolean; adopt?: "previous" | "next" } = {},
+  options: {
+    atEnd?: boolean;
+    adopt?: "previous" | "next";
+    restoreProgress?: boolean;
+  } = {},
 ) {
   if (!chapterId || chapterLoading.value) return;
   chapterLoading.value = true;
@@ -380,10 +617,31 @@ async function openChapter(
     else await library.openLocalChapter(chapterId);
     if (chapter.value?.id !== chapterId) return;
     directoryOpen.value = false;
+    resetVerticalStream();
+    const saved = options.restoreProgress
+      ? readReadingProgress(bookProgressKey.value)
+      : undefined;
+    const matchedSaved = saved?.chapterId === chapterId ? saved : undefined;
     await nextTick();
-    readerElement.value?.scrollTo({ top: 0, left: 0 });
-    updateScrollProgress();
-    if (displayMode.value === "paged") await relayout(options);
+    if (displayMode.value === "vertical") {
+      if (matchedSaved && matchedSaved.scrollRatio > 0) {
+        applyVerticalScrollRatio(chapterId, matchedSaved.scrollRatio);
+      } else {
+        readerElement.value?.scrollTo({ top: 0, left: 0 });
+        lastVerticalScrollTop = 0;
+      }
+      updateScrollProgress();
+    } else {
+      await relayout({
+        atEnd: options.atEnd,
+        adopt: options.adopt,
+        pageIndex:
+          !options.atEnd && !options.adopt
+            ? matchedSaved?.pageIndex
+            : undefined,
+      });
+    }
+    persistReadingProgress(true);
   } finally {
     chapterLoading.value = false;
   }
@@ -411,7 +669,33 @@ function saveReaderPreferences() {
     displayMode: displayMode.value,
     fontSize: fontSize.value,
     lineHeight: lineHeight.value,
+    theme: theme.value,
+    eyeCare: eyeCare.value,
+    brightness: brightness.value,
   } satisfies ReaderPreferences);
+}
+
+function setTheme(next: ReaderTheme) {
+  if (theme.value === next) return;
+  theme.value = next;
+  saveReaderPreferences();
+  if (displayMode.value === "paged") {
+    void nextTick(() => void relayout({ preservePosition: true }));
+  }
+}
+
+function toggleEyeCare() {
+  eyeCare.value = !eyeCare.value;
+  saveReaderPreferences();
+}
+
+function handleBrightnessInput(event: Event) {
+  const value = Number((event.target as HTMLInputElement).value);
+  if (!Number.isFinite(value)) return;
+  const next = clampBrightness(Math.round(value));
+  if (next === brightness.value) return;
+  brightness.value = next;
+  saveReaderPreferences();
 }
 
 function changeFontSize(delta: number) {
@@ -439,21 +723,88 @@ function toggleReaderPanel(panel: ReaderPanel) {
   activePanel.value = activePanel.value === panel ? null : panel;
 }
 
-/** 底部控制栏的三个入口；顺序与漫画阅读器一致，避免两页位置漂移。 */
+/** 底部控制栏入口；前三个与漫画阅读器顺序一致，第四个收纳外观设置。 */
 const readerActions = computed<ReaderAction[]>(() => [
   { key: "directory", label: "目录" },
   { key: "font", label: "字体", active: activePanel.value === "font" },
   { key: "mode", label: "阅读方式", active: activePanel.value === "mode" },
+  { key: "appearance", label: "外观", active: activePanel.value === "appearance" },
 ]);
 
 function handleReaderAction(key: string) {
   if (key === "directory") showDirectory();
-  else if (key === "font" || key === "mode") toggleReaderPanel(key);
+  else if (key === "font" || key === "mode" || key === "appearance")
+    toggleReaderPanel(key);
 }
 
 function toggleControls() {
   controlsVisible.value = !controlsVisible.value;
   if (!controlsVisible.value) activePanel.value = null;
+}
+
+async function appendNextVerticalChapter() {
+  if (displayMode.value !== "vertical" || loadingNextVertical.value) return;
+  const last = verticalChapters.value[verticalChapters.value.length - 1];
+  if (!last) return;
+  const idx = chapters.value.findIndex((item) => item.id === last.id);
+  const nextMeta = idx >= 0 ? chapters.value[idx + 1] : undefined;
+  if (!nextMeta) return;
+  if (verticalChapters.value.some((item) => item.id === nextMeta.id)) return;
+
+  const token = verticalStreamToken;
+  loadingNextVertical.value = true;
+  try {
+    const loaded = await fetchVerticalChapter(nextMeta.id);
+    if (!loaded || token !== verticalStreamToken) return;
+    if (verticalChapters.value.some((item) => item.id === loaded.id)) return;
+    verticalChapters.value.push(loaded);
+    if (verticalChapters.value.length > VERTICAL_STREAM_LIMIT) {
+      const element = readerElement.value;
+      const prevHeight = element?.scrollHeight ?? 0;
+      verticalChapters.value.shift();
+      await nextTick();
+      if (element) {
+        const delta = prevHeight - element.scrollHeight;
+        if (delta > 0) element.scrollTop = Math.max(0, element.scrollTop - delta);
+      }
+    }
+  } finally {
+    if (token === verticalStreamToken) loadingNextVertical.value = false;
+  }
+}
+
+async function prependPreviousVerticalChapter() {
+  if (displayMode.value !== "vertical" || loadingPrevVertical.value) return;
+  const first = verticalChapters.value[0];
+  if (!first) return;
+  const idx = chapters.value.findIndex((item) => item.id === first.id);
+  const prevMeta = idx > 0 ? chapters.value[idx - 1] : undefined;
+  if (!prevMeta) return;
+  if (verticalChapters.value.some((item) => item.id === prevMeta.id)) return;
+
+  const token = verticalStreamToken;
+  loadingPrevVertical.value = true;
+  try {
+    const loaded = await fetchVerticalChapter(prevMeta.id);
+    if (!loaded || token !== verticalStreamToken) return;
+    if (verticalChapters.value.some((item) => item.id === loaded.id)) return;
+    const element = readerElement.value;
+    const prevScrollHeight = element?.scrollHeight ?? 0;
+    verticalChapters.value.unshift(loaded);
+    if (verticalChapters.value.length > VERTICAL_STREAM_LIMIT) {
+      verticalChapters.value.pop();
+    }
+    await nextTick();
+    if (element) {
+      const added = element.scrollHeight - prevScrollHeight;
+      if (added > 0) {
+        element.scrollTop += added;
+        lastVerticalScrollTop = element.scrollTop;
+      }
+    }
+  } finally {
+    if (token === verticalStreamToken) loadingPrevVertical.value = false;
+  }
 }
 
 function updateScrollProgress() {
@@ -463,11 +814,39 @@ function updateScrollProgress() {
     verticalProgress.value = 0;
     return;
   }
-  const scrollRange = element.scrollHeight - element.clientHeight;
-  verticalProgress.value =
-    scrollRange <= 0
-      ? 1
-      : Math.min(1, Math.max(0, element.scrollTop / scrollRange));
+  const scrollTop = element.scrollTop;
+  const sections = element.querySelectorAll<HTMLElement>("[data-chapter-id]");
+  if (sections.length) {
+    const anchor = scrollTop + element.clientHeight * 0.35;
+    let currentSection = sections[0];
+    for (const section of sections) {
+      if (section.offsetTop <= anchor) currentSection = section;
+      else break;
+    }
+    const id = Number(currentSection.dataset.chapterId);
+    if (Number.isFinite(id) && id !== activeVerticalChapterId.value) {
+      activeVerticalChapterId.value = id;
+    }
+    const sectionRange = currentSection.offsetHeight - element.clientHeight;
+    const offsetInSection = scrollTop - currentSection.offsetTop;
+    verticalProgress.value =
+      sectionRange <= 0
+        ? 1
+        : Math.min(1, Math.max(0, offsetInSection / sectionRange));
+  } else {
+    const scrollRange = element.scrollHeight - element.clientHeight;
+    verticalProgress.value =
+      scrollRange <= 0
+        ? 1
+        : Math.min(1, Math.max(0, scrollTop / scrollRange));
+  }
+
+  const distanceToBottom = element.scrollHeight - scrollTop - element.clientHeight;
+  if (distanceToBottom < 600) void appendNextVerticalChapter();
+  else if (scrollTop < 220 && scrollTop < lastVerticalScrollTop)
+    void prependPreviousVerticalChapter();
+  lastVerticalScrollTop = scrollTop;
+  persistReadingProgress();
 }
 
 function previous() {
@@ -488,10 +867,18 @@ function next() {
 
 function setDisplayMode(mode: DisplayMode) {
   if (displayMode.value === mode) return;
+  persistReadingProgress(true);
+  const currentId = activeChapter.value?.id;
   displayMode.value = mode;
   saveReaderPreferences();
+  if (mode === "paged" && currentId && currentId !== chapter.value?.id) {
+    void openChapter(currentId);
+    return;
+  }
+  if (mode === "vertical") resetVerticalStream();
   void nextTick(() => {
     readerElement.value?.scrollTo({ top: 0, left: 0 });
+    lastVerticalScrollTop = 0;
     if (mode === "paged") void relayout();
     else updateScrollProgress();
   });
@@ -520,7 +907,7 @@ async function revealCurrentChapter() {
   if (!list) return;
   directoryViewportHeight.value = list.clientHeight;
   const index = directoryRows.value.findIndex(
-    (row) => row.kind === "chapter" && row.id === chapter.value?.id,
+    (row) => row.kind === "chapter" && row.id === activeChapter.value?.id,
   );
   if (index >= 0) {
     list.scrollTop = Math.max(
@@ -551,12 +938,35 @@ onMounted(async () => {
     }
     try {
       await reading.loadDirectory();
+      const saved = readReadingProgress(bookProgressKey.value);
+      const savedId =
+        saved && chapters.value.some((item) => item.id === saved.chapterId)
+          ? saved.chapterId
+          : undefined;
       const targetId =
         reading.textChapter.value?.id ||
         reading.pendingChapterId.value ||
+        savedId ||
         chapters.value[0]?.id;
-      if (targetId && reading.textChapter.value?.id !== targetId)
-        await openChapter(targetId);
+      if (targetId && reading.textChapter.value?.id !== targetId) {
+        await openChapter(targetId, { restoreProgress: true });
+      } else if (reading.textChapter.value) {
+        resetVerticalStream();
+        await nextTick();
+        if (displayMode.value === "vertical") {
+          if (saved && saved.chapterId === reading.textChapter.value.id && saved.scrollRatio > 0) {
+            applyVerticalScrollRatio(saved.chapterId, saved.scrollRatio);
+          }
+          updateScrollProgress();
+        } else {
+          await relayout({
+            pageIndex:
+              saved && saved.chapterId === reading.textChapter.value.id
+                ? saved.pageIndex
+                : undefined,
+          });
+        }
+      }
     } catch {
       // 错误已保存在共享状态中并由页面展示。
     }
@@ -567,25 +977,47 @@ onMounted(async () => {
     return;
   }
   workspace.navigate("reader");
+  resetVerticalStream();
+  const saved = readReadingProgress(bookProgressKey.value);
+  const matchedSaved =
+    saved && saved.chapterId === chapter.value.id ? saved : undefined;
   await nextTick();
-  updateScrollProgress();
+  if (displayMode.value === "vertical") {
+    if (matchedSaved && matchedSaved.scrollRatio > 0) {
+      applyVerticalScrollRatio(chapter.value.id, matchedSaved.scrollRatio);
+    }
+    updateScrollProgress();
+  } else {
+    await relayout({ pageIndex: matchedSaved?.pageIndex });
+  }
+  persistReadingProgress(true);
 });
 
 watch(
   () => reading.pendingChapterId.value,
   (chapterId) => {
     if (online.value && chapterId && reading.textChapter.value?.id !== chapterId) {
-      void openChapter(chapterId);
+      void openChapter(chapterId, { restoreProgress: true });
     }
   },
 );
 
+watch(pageIndex, () => {
+  if (displayMode.value === "paged") persistReadingProgress();
+});
+
 watch(
-  [directoryOpen, () => reading.directoryLoading.value, () => chapter.value?.id],
+  [
+    directoryOpen,
+    () => reading.directoryLoading.value,
+    () => activeChapter.value?.id,
+  ],
   () => void revealCurrentChapter(),
 );
 
 onBeforeUnmount(() => {
+  persistReadingProgress(true);
+  window.clearTimeout(progressSaveTimer);
   directoryOpen.value = false;
 });
 </script>
@@ -595,7 +1027,8 @@ onBeforeUnmount(() => {
     v-if="chapter"
     ref="readerElement"
     class="reader"
-    :class="{ 'paged-reader': displayMode === 'paged' }"
+    :class="{ 'paged-reader': displayMode === 'paged', 'reader-dark': isDark }"
+    :style="readerThemeVars"
     @click="handleReaderClick"
     @scroll.passive="updateScrollProgress"
   >
@@ -616,22 +1049,30 @@ onBeforeUnmount(() => {
       class="reader-stage"
       :class="{ paged: displayMode === 'paged' }"
     >
-      <div
-        v-if="displayMode === 'vertical'"
-        class="chapter-content"
-        :style="{ fontSize: `${fontSize}px`, lineHeight }"
-      >
-        <h1 class="chapter-title">{{ chapter.title }}</h1>
-        <template v-for="(part, index) in chapterParts" :key="index">
-          <img
-            v-if="part.type === 'image'"
-            class="chapter-image"
-            :src="part.src"
-            :alt="part.alt"
-            @load="updateScrollProgress"
-          />
-          <p v-else class="chapter-text">{{ part.value }}</p>
-        </template>
+      <div v-if="displayMode === 'vertical'" class="vertical-stream">
+        <section
+          v-for="item in verticalChapters"
+          :key="item.id"
+          class="chapter-content"
+          :data-chapter-id="item.id"
+          :style="{ fontSize: `${fontSize}px`, lineHeight }"
+        >
+          <h1 class="chapter-title">{{ item.title }}</h1>
+          <template v-for="(part, index) in item.parts" :key="index">
+            <img
+              v-if="part.type === 'image'"
+              class="chapter-image"
+              :src="part.src"
+              :alt="part.alt"
+              @load="updateScrollProgress"
+            />
+            <p v-else class="chapter-text">{{ part.value }}</p>
+          </template>
+        </section>
+        <div v-if="loadingNextVertical" class="vertical-stream-loading">
+          <LoaderCircle class="spin" :size="16" />
+          <span>正在加载下一章</span>
+        </div>
       </div>
       <div v-else class="page-flip-frame">
         <canvas ref="readerCanvas" class="page-flip-canvas" />
@@ -663,9 +1104,10 @@ onBeforeUnmount(() => {
 
     <ReaderChrome
       :visible="controlsVisible"
-      :subtitle="chapter.volume"
-      :title="chapter.title"
+      :subtitle="activeChapter?.volume"
+      :title="activeChapter?.title || chapter.title"
       :actions="readerActions"
+      :dark="isDark"
       @back="goBack"
       @action="handleReaderAction"
     >
@@ -742,6 +1184,59 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </section>
+          <section
+            v-else-if="activePanel === 'appearance'"
+            key="appearance"
+            class="reader-panel"
+            aria-label="外观设置"
+          >
+            <div class="reader-setting-row">
+              <div class="reader-slider-wrap">
+                <SunDim :size="16" aria-hidden="true" />
+                <input
+                  class="reader-slider"
+                  type="range"
+                  :min="MIN_BRIGHTNESS"
+                  :max="MAX_BRIGHTNESS"
+                  step="1"
+                  :value="brightness"
+                  :style="{ '--slider-percent': `${brightnessPercent}%` }"
+                  aria-label="阅读亮度"
+                  @input="handleBrightnessInput"
+                />
+                <Sun :size="16" aria-hidden="true" />
+              </div>
+            </div>
+            <div class="reader-setting-row">
+              <div class="reader-theme-options" role="group" aria-label="阅读主题">
+                <button
+                  v-for="option in readerThemes"
+                  :key="option.id"
+                  type="button"
+                  :class="{ active: theme === option.id }"
+                  :title="option.label"
+                  :aria-label="option.label"
+                  :aria-pressed="theme === option.id"
+                  :style="{ background: option.background }"
+                  @click="setTheme(option.id)"
+                />
+              </div>
+            </div>
+            <div class="reader-setting-row">
+              <span class="reader-setting-label">护眼模式</span>
+              <button
+                type="button"
+                class="reader-switch"
+                role="switch"
+                :class="{ active: eyeCare }"
+                :aria-checked="eyeCare"
+                aria-label="切换护眼模式"
+                @click="toggleEyeCare"
+              >
+                <span aria-hidden="true" />
+              </button>
+            </div>
+          </section>
           <div v-else key="progress" class="reader-progress-control">
             <button
               type="button"
@@ -785,10 +1280,16 @@ onBeforeUnmount(() => {
         <ScrollText v-if="displayMode === 'vertical'" :size="20" />
         <Columns2 v-else :size="20" />
       </template>
+      <template #appearance><SunMoon :size="20" /></template>
     </ReaderChrome>
   </article>
 
-  <section v-else class="reader-state">
+  <section
+    v-else
+    class="reader-state"
+    :class="{ 'reader-dark': isDark }"
+    :style="readerThemeVars"
+  >
     <button
       class="reader-state-back"
       type="button"
@@ -831,6 +1332,7 @@ onBeforeUnmount(() => {
     title="章节目录"
     :subtitle="bookName"
     :body-ref="setDirectoryBody"
+    :dark="isDark"
     @close="directoryOpen = false"
     @scroll="handleDirectoryScroll"
   >
@@ -854,7 +1356,7 @@ onBeforeUnmount(() => {
         <button
           v-else
           class="directory-chapter"
-          :class="{ active: row.id === chapter?.id }"
+          :class="{ active: row.id === activeChapter?.id, dark: isDark }"
           @click="openChapter(row.id)"
         >
           <strong>{{ row.title }}</strong>
@@ -870,7 +1372,7 @@ onBeforeUnmount(() => {
               />VIP</small
             >
             <MapPin
-              v-if="row.id === chapter?.id"
+              v-if="row.id === activeChapter?.id"
               class="directory-current-icon"
               :size="16"
               aria-hidden="true"
@@ -885,6 +1387,19 @@ onBeforeUnmount(() => {
     </template>
     <div v-else class="drawer-state">暂无目录内容</div>
   </DrawerShell>
+
+  <div
+    v-if="eyeCare"
+    class="reader-eyecare-overlay"
+    :class="{ dark: isDark }"
+    aria-hidden="true"
+  />
+  <div
+    v-if="brightness < MAX_BRIGHTNESS"
+    class="reader-brightness-overlay"
+    :style="{ opacity: brightnessDimOpacity }"
+    aria-hidden="true"
+  />
 </template>
 
 <style scoped>
@@ -893,8 +1408,11 @@ onBeforeUnmount(() => {
   inset: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  background: var(--background-color);
-  color: var(--ink);
+  background: var(--reader-bg, var(--background-color));
+  color: var(--reader-ink, var(--ink));
+  transition:
+    background-color 180ms ease,
+    color 180ms ease;
 }
 .reader-stage {
   width: min(820px, 100%);
@@ -902,16 +1420,34 @@ onBeforeUnmount(() => {
   margin: 0 auto;
   /* padding: 90px 24px 104px; */
 }
+.vertical-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  padding: 16px 0 64px;
+}
+.vertical-stream-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 0 16px;
+  color: var(--reader-muted, var(--muted));
+  font-size: 12px;
+}
 .chapter-content {
   margin: 0;
   padding: 30px clamp(18px, 5vw, 58px);
-  border: 1px solid rgba(224, 176, 154, 0.56);
+  border: 1px solid var(--reader-border, rgba(224, 176, 154, 0.56));
   border-radius: 8px;
-  background: rgba(255, 250, 247, 0.76);
+  background: var(--reader-surface, rgba(255, 250, 247, 0.76));
   box-shadow: 0 12px 28px rgba(137, 76, 55, 0.08);
   font-family: "Microsoft YaHei", sans-serif;
   font-size: 16px;
   line-height: 2;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease;
 }
 .chapter-text {
   margin: 0;
@@ -1183,11 +1719,123 @@ onBeforeUnmount(() => {
   }
 }
 
+.reader-eyecare-overlay,
+.reader-brightness-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+.reader-eyecare-overlay {
+  background: rgba(255, 178, 86, 0.16);
+  mix-blend-mode: multiply;
+}
+.reader-eyecare-overlay.dark {
+  background: rgba(255, 166, 68, 0.08);
+  mix-blend-mode: normal;
+}
+.reader-brightness-overlay {
+  background: #000;
+}
+
+.chapter-title {
+  color: var(--reader-ink, var(--ink));
+}
+.page-flip-bottom-meta {
+  color: var(--reader-muted, var(--muted));
+}
+.reader-state {
+  background: var(--reader-bg, var(--background-color));
+}
+
+/* 夜间模式：Radix Sand Dark 色阶，减少暗环境眩光 */
+.reader.reader-dark .chapter-content {
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+}
+.reader.reader-dark .chapter-title {
+  color: #eeeeec;
+}
+.reader.reader-dark .chapter-image {
+  filter: brightness(0.88);
+}
+.reader.reader-dark .page-flip-chrome,
+.reader.reader-dark .page-flip-back {
+  color: #d5d3cc;
+}
+.reader.reader-dark .page-flip-back:hover {
+  color: #eeeeec;
+  background: rgba(255, 255, 255, 0.08);
+}
+.reader.reader-dark .reader-error-banner {
+  border-color: #494844;
+  color: #f0a97d;
+  background: rgba(34, 34, 33, 0.96);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+.reader.reader-dark .reader-error-banner button,
+.reader-state.reader-dark .reader-state-actions button {
+  border-color: rgba(235, 159, 115, 0.45);
+  color: #eb9f73;
+  background: #222221;
+}
+.reader.reader-dark .reader-error-banner button:hover,
+.reader-state.reader-dark .reader-state-actions button:hover {
+  color: #191918;
+  background: #eb9f73;
+}
+.reader-state.reader-dark > span {
+  color: #b5b3ad;
+}
+.reader-state.reader-dark .reader-state-back {
+  border-color: #3b3a37;
+  color: #d5d3cc;
+  background: rgba(34, 34, 33, 0.94);
+  box-shadow: 0 7px 20px rgba(0, 0, 0, 0.36);
+}
+.reader-state.reader-dark .reader-state-back:hover {
+  color: #191918;
+  background: #eb9f73;
+}
+.directory-chapter.dark {
+  border-top-color: #2a2a28;
+  color: #d5d3cc;
+}
+.directory-chapter.dark:hover {
+  color: #eeeeec;
+  background: rgba(255, 255, 255, 0.06);
+}
+.directory-chapter.dark.active {
+  color: #eb9f73;
+  background: rgba(226, 148, 100, 0.18);
+}
+.directory-chapter.dark .directory-current-icon {
+  color: #eb9f73;
+}
+.directory-chapter.dark .vip-badge {
+  color: #eb9f73;
+  background: rgba(226, 148, 100, 0.18);
+}
+.directory-chapter.dark .vip-badge.unlocked {
+  color: #56ba9f;
+  background: rgba(86, 186, 159, 0.16);
+}
+
 @media (max-width: 760px) {
-  .chapter-content {
+  .vertical-stream {
+    gap: 0;
+    padding: 0 0 56px;
+  }
+  .chapter-content,
+  .reader.reader-dark .chapter-content {
     border: 0;
     background: none;
     box-shadow: none;
+  }
+  .vertical-stream .chapter-content + .chapter-content {
+    margin-top: 24px;
+    padding-top: 40px;
+    border-top: 1px solid var(--reader-border, rgba(224, 176, 154, 0.42));
   }
   .chapter-image {
     max-height: none;
@@ -1206,6 +1854,15 @@ onBeforeUnmount(() => {
     right: max(10px, env(safe-area-inset-right));
     bottom: max(12px, env(safe-area-inset-bottom));
     max-width: 62%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reader,
+  .chapter-content,
+  .reader-eyecare-overlay,
+  .reader-brightness-overlay {
+    transition: none;
   }
 }
 </style>

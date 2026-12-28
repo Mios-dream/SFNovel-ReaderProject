@@ -24,6 +24,7 @@ defineProps<{
   title: string;
   subtitle?: string;
   actions: ReaderAction[];
+  dark?: boolean;
 }>();
 const emit = defineEmits<{ back: []; action: [key: string] }>();
 </script>
@@ -33,6 +34,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
     <header
       v-show="visible"
       class="reader-floating-bar reader-top-bar"
+      :class="{ 'reader-dark': dark }"
       @click.stop
     >
       <button
@@ -52,7 +54,12 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   </Transition>
 
   <Transition name="reader-dock">
-    <footer v-show="visible" class="reader-dock" @click.stop>
+    <footer
+      v-show="visible"
+      class="reader-dock"
+      :class="{ 'reader-dark': dark }"
+      @click.stop
+    >
       <slot name="panel" />
       <nav class="reader-control-bar" aria-label="阅读设置">
         <button
@@ -154,7 +161,8 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 .reader-control-bar {
   display: grid;
   width: 100%;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 4px;
   border: 1px solid rgba(255, 255, 255, 0.74);
   border-radius: 999px;
@@ -385,13 +393,262 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   background: linear-gradient(90deg, #e29464, #cf7952);
   transition: width 180ms ease-out;
 }
+.reader-dock :deep(.reader-theme-options) {
+  display: grid;
+  width: 100%;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 0;
+}
+.reader-dock :deep(.reader-theme-options button) {
+  height: 30px;
+  padding: 0;
+  border: 1px solid rgba(89, 57, 48, 0.16);
+  border-radius: 10px;
+  transition:
+    transform 150ms ease,
+    box-shadow 150ms ease,
+    border-color 150ms ease;
+}
+.reader-dock :deep(.reader-theme-options button:active) {
+  transform: scale(0.95);
+}
+.reader-dock :deep(.reader-theme-options button.active) {
+  border-color: var(--theme-color-dark);
+  box-shadow: 0 0 0 2px rgba(201, 111, 72, 0.38);
+}
+.reader-dock :deep(.reader-slider-wrap) {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.reader-dock :deep(.reader-slider) {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 4px;
+  margin: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--theme-color) 0%,
+    var(--theme-color) var(--slider-percent, 100%),
+    rgba(201, 111, 72, 0.18) var(--slider-percent, 100%),
+    rgba(201, 111, 72, 0.18) 100%
+  );
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+.reader-dock :deep(.reader-slider::-webkit-slider-thumb) {
+  width: 16px;
+  height: 16px;
+  border: 2px solid #fffaf6;
+  border-radius: 50%;
+  background: var(--theme-color-dark);
+  box-shadow: 0 1px 4px rgba(89, 57, 48, 0.28);
+  appearance: none;
+  -webkit-appearance: none;
+  transition: transform 140ms ease;
+}
+.reader-dock :deep(.reader-slider::-webkit-slider-thumb:active) {
+  transform: scale(1.12);
+}
+.reader-dock :deep(.reader-slider::-moz-range-thumb) {
+  width: 16px;
+  height: 16px;
+  border: 2px solid #fffaf6;
+  border-radius: 50%;
+  background: var(--theme-color-dark);
+  box-shadow: 0 1px 4px rgba(89, 57, 48, 0.28);
+}
+
+.reader-dock :deep(.reader-switch) {
+  position: relative;
+  display: inline-flex;
+  width: 42px;
+  height: 24px;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(202, 174, 159, 0.45);
+  transition: background-color 180ms ease;
+}
+.reader-dock :deep(.reader-switch span) {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(89, 57, 48, 0.24);
+  transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.reader-dock :deep(.reader-switch.active) {
+  background: var(--theme-color);
+}
+.reader-dock :deep(.reader-switch.active span) {
+  transform: translateX(18px);
+}
 .reader-control-action:focus-visible,
 .reader-dock :deep(.reader-turn-button:focus-visible),
   .reader-dock :deep(.reader-segment button:focus-visible),
   .reader-dock :deep(.reader-stepper button:focus-visible),
-  .reader-dock :deep(.reader-mode-options button:focus-visible) {
+  .reader-dock :deep(.reader-mode-options button:focus-visible),
+  .reader-dock :deep(.reader-theme-options button:focus-visible),
+  .reader-dock :deep(.reader-slider:focus-visible),
+  .reader-dock :deep(.reader-switch:focus-visible) {
   outline: 2px solid rgba(201, 111, 72, 0.55);
   outline-offset: 2px;
+}
+
+/* 夜间模式：Radix Sand Dark 中性深灰 + 暖橙品牌高亮 */
+.reader-top-bar.reader-dark {
+  border-color: rgba(255, 255, 255, 0.09);
+  background: rgba(34, 34, 33, 0.9);
+  box-shadow:
+    0 18px 42px rgba(0, 0, 0, 0.45),
+    0 2px 8px rgba(0, 0, 0, 0.24);
+}
+.reader-top-bar.reader-dark .reader-heading {
+  color: #eeeeec;
+}
+.reader-top-bar.reader-dark .reader-heading small {
+  color: #b5b3ad;
+}
+.reader-top-bar.reader-dark .reader-icon-button {
+  color: #d5d3cc;
+}
+.reader-top-bar.reader-dark .reader-icon-button:hover {
+  color: #eeeeec;
+  background: rgba(255, 255, 255, 0.08);
+}
+.reader-dock.reader-dark .reader-control-bar {
+  border-color: rgba(255, 255, 255, 0.09);
+  background: rgba(34, 34, 33, 0.9);
+  box-shadow:
+    0 18px 42px rgba(0, 0, 0, 0.45),
+    0 2px 8px rgba(0, 0, 0, 0.24);
+}
+.reader-dock.reader-dark .reader-control-action {
+  color: #d5d3cc;
+}
+.reader-dock.reader-dark .reader-control-action:hover {
+  color: #eeeeec;
+  background: rgba(255, 255, 255, 0.07);
+}
+.reader-dock.reader-dark .reader-control-action.active {
+  color: #eb9f73;
+  background: rgba(226, 148, 100, 0.18);
+}
+.reader-dock.reader-dark :deep(.reader-panel) {
+  border-color: rgba(255, 255, 255, 0.09);
+  background: rgba(34, 34, 33, 0.92);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
+}
+.reader-dock.reader-dark :deep(.reader-setting-row + .reader-setting-row) {
+  border-top-color: #3b3a37;
+}
+.reader-dock.reader-dark :deep(.reader-setting-label) {
+  color: #b5b3ad;
+}
+.reader-dock.reader-dark :deep(.reader-segment),
+.reader-dock.reader-dark :deep(.reader-stepper) {
+  background: #2a2a28;
+}
+.reader-dock.reader-dark :deep(.reader-segment button) {
+  color: #b5b3ad;
+}
+.reader-dock.reader-dark :deep(.reader-segment button.active) {
+  color: #eb9f73;
+  background: #3b3a37;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+.reader-dock.reader-dark :deep(.reader-stepper button),
+.reader-dock.reader-dark :deep(.reader-stepper-value) {
+  color: #eeeeec;
+}
+.reader-dock.reader-dark :deep(.reader-stepper button:hover:not(:disabled)) {
+  background: #3b3a37;
+}
+.reader-dock.reader-dark :deep(.reader-stepper-divider) {
+  background: #494844;
+}
+.reader-dock.reader-dark :deep(.reader-mode-options button) {
+  color: #b5b3ad;
+  background: #2a2a28;
+}
+.reader-dock.reader-dark :deep(.reader-mode-options button.active) {
+  color: #eb9f73;
+  background: #3b3a37;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.28);
+}
+.reader-dock.reader-dark :deep(.reader-progress-control) {
+  border-color: rgba(255, 255, 255, 0.09);
+  background: rgba(34, 34, 33, 0.9);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
+}
+.reader-dock.reader-dark :deep(.reader-turn-button) {
+  color: #d5d3cc;
+}
+.reader-dock.reader-dark :deep(.reader-turn-button:hover:not(:disabled)) {
+  color: #eeeeec;
+  background: rgba(255, 255, 255, 0.08);
+}
+.reader-dock.reader-dark :deep(.reader-progress-track) {
+  background: rgba(235, 159, 115, 0.2);
+}
+.reader-dock.reader-dark :deep(.reader-progress-track span) {
+  background: linear-gradient(90deg, #eb9f73, #e29464);
+}
+.reader-dock.reader-dark :deep(.reader-theme-options button) {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.reader-dock.reader-dark :deep(.reader-theme-options button.active) {
+  border-color: #eb9f73;
+  box-shadow: 0 0 0 2px rgba(235, 159, 115, 0.42);
+}
+.reader-dock.reader-dark :deep(.reader-slider-wrap) {
+  color: #b5b3ad;
+}
+.reader-dock.reader-dark :deep(.reader-slider) {
+  background: linear-gradient(
+    90deg,
+    #eb9f73 0%,
+    #eb9f73 var(--slider-percent, 100%),
+    rgba(255, 255, 255, 0.16) var(--slider-percent, 100%),
+    rgba(255, 255, 255, 0.16) 100%
+  );
+}
+.reader-dock.reader-dark :deep(.reader-slider::-webkit-slider-thumb) {
+  border-color: #222221;
+  background: #eb9f73;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.reader-dock.reader-dark :deep(.reader-slider::-moz-range-thumb) {
+  border-color: #222221;
+  background: #eb9f73;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+.reader-dock.reader-dark :deep(.reader-switch) {
+  background: #3b3a37;
+}
+.reader-dock.reader-dark :deep(.reader-switch.active) {
+  background: #e29464;
+}
+.reader-dock.reader-dark .reader-control-action:focus-visible,
+.reader-dock.reader-dark :deep(.reader-turn-button:focus-visible),
+.reader-dock.reader-dark :deep(.reader-segment button:focus-visible),
+.reader-dock.reader-dark :deep(.reader-stepper button:focus-visible),
+.reader-dock.reader-dark :deep(.reader-mode-options button:focus-visible),
+.reader-dock.reader-dark :deep(.reader-theme-options button:focus-visible),
+.reader-dock.reader-dark :deep(.reader-slider:focus-visible),
+.reader-dock.reader-dark :deep(.reader-switch:focus-visible) {
+  outline-color: rgba(235, 159, 115, 0.65);
 }
 
 /* 进出场：顶栏自上方、坞自下方，面板在坞内单独淡入。 */
@@ -521,6 +778,10 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
     height: 32px;
     border-radius: 10px;
   }
+  .reader-dock :deep(.reader-theme-options button) {
+    height: 28px;
+    border-radius: 8px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -533,12 +794,15 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   .reader-control-action:active {
     transform: none;
   }
-  .reader-dock :deep(.reader-stepper button:active) {
+  .reader-dock :deep(.reader-stepper button:active),
+  .reader-dock :deep(.reader-theme-options button:active) {
     transform: none;
   }
   .reader-dock :deep(.reader-swap-enter-active),
   .reader-dock :deep(.reader-swap-leave-active),
-  .reader-dock :deep(.reader-progress-track span) {
+  .reader-dock :deep(.reader-progress-track span),
+  .reader-dock :deep(.reader-switch),
+  .reader-dock :deep(.reader-switch span) {
     transition: none;
   }
 }

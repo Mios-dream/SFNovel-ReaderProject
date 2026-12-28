@@ -193,6 +193,7 @@ export class PagedEngine {
     title: string,
     options: {
       atEnd?: boolean;
+      pageIndex?: number;
       preservePosition?: boolean;
       adopt?: "previous" | "next";
     } = {},
@@ -229,6 +230,11 @@ export class PagedEngine {
       this.position = Math.max(0, count - 1);
     } else if (options.atEnd) {
       this.position = Math.max(0, count - 1);
+    } else if (typeof options.pageIndex === "number") {
+      this.position = Math.min(
+        Math.max(0, Math.round(options.pageIndex)),
+        Math.max(0, count - 1),
+      );
     } else if (options.preservePosition) {
       this.position = Math.min(previous, Math.max(0, count - 1));
     } else {

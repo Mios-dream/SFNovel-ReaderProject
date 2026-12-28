@@ -31,7 +31,7 @@ defineProps<{ label: string }>();
   margin: 0;
   padding: 0 20px;
   overflow: hidden;
-  color: #887f70;
+  color: var(--directory-group-color, #887f70);
   font-size: 12px;
   font-weight: 600;
   text-overflow: ellipsis;

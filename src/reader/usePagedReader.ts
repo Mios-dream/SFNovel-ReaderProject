@@ -20,6 +20,8 @@ export interface NeighborChapterContent {
 export interface PagedLayoutOptions {
   /** 定位到最后一页（用于上一章回退）。 */
   atEnd?: boolean;
+  /** 定位到指定页码（用于恢复阅读进度）。 */
+  pageIndex?: number;
   /** 尽量保持当前页索引（用于尺寸变化）。 */
   preservePosition?: boolean;
   /** 复用边界滑动时已显示的相邻章节位图，避免切换瞬间闪动。 */
@@ -111,6 +113,7 @@ export function usePagedReader(options: UsePagedReaderOptions) {
     engine.configure(options.style(), { width, height });
     await engine.setContent(options.parts(), options.title(), {
       atEnd: opts.atEnd,
+      pageIndex: opts.pageIndex,
       preservePosition: opts.preservePosition,
       adopt: opts.adopt,
     });

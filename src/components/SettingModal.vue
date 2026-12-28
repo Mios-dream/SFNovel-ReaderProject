@@ -10,11 +10,19 @@ import {
   RotateCcw,
   Save,
   Settings2,
+  Trash2,
   X,
 } from "@lucide/vue";
 import { computed, reactive, ref, watch } from "vue";
 import type { BackgroundPending, UpdateStatus } from "../desk";
 import type { AppSettings, BackgroundPermissions } from "../types";
+import {
+  clearAllCaches,
+  clearReadingProgress,
+  formatCacheSize,
+  getCacheSummary,
+} from "../utils/cache";
+import { useToast } from "../composables/useToast";
 import ModalShell from "./ModalShell.vue";
 import SettingSelect from "./SettingSelect.vue";
 
@@ -86,6 +94,24 @@ function cloneSettings(settings: AppSettings): AppSettings {
 // 使用本地草稿编辑，只有提交表单时才将设置发送给后端。
 const draft = reactive<AppSettings>(cloneSettings(props.settings));
 const dictionaryChapterDraft = ref(props.dictionaryChapterId);
+const { showToast } = useToast();
+const cacheSummary = ref(getCacheSummary());
+
+function refreshCacheSummary() {
+  cacheSummary.value = getCacheSummary();
+}
+
+function handleClearReadingProgress() {
+  clearReadingProgress();
+  refreshCacheSummary();
+  showToast("已清除阅读进度缓存");
+}
+
+function handleClearAllCaches() {
+  clearAllCaches();
+  refreshCacheSummary();
+  showToast("已清除全部本地缓存");
+}
 const isAndroid = /Android/i.test(navigator.userAgent);
 const isWindows = /Windows/i.test(navigator.userAgent);
 const closeActions = [
@@ -101,6 +127,13 @@ watch(
   () => props.settings,
   (settings) => Object.assign(draft, cloneSettings(settings)),
   { deep: true, immediate: true },
+);
+watch(
+  () => props.open,
+  (open) => {
+    if (open) refreshCacheSummary();
+  },
+  { immediate: true },
 );
 watch(
   () => props.dictionaryChapterId,
@@ -426,6 +459,46 @@ function updateActionLabel() {
                   draft.display.peakRefreshRate ? "已启用" : "已关闭"
                 }}</span>
               </label>
+            </div>
+          </section>
+
+          <section class="settings-group">
+            <header class="settings-group-header">
+              <span class="settings-group-icon"><HardDrive :size="16" /></span>
+              <strong>缓存管理</strong>
+            </header>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <strong>阅读进度</strong>
+                <small>已记录 {{ cacheSummary.readingProgressCount }} 本</small>
+              </div>
+              <button
+                class="secondary-button"
+                :disabled="cacheSummary.readingProgressCount === 0"
+                type="button"
+                @click="handleClearReadingProgress"
+              >
+                <Trash2 :size="15" />清除
+              </button>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <strong>全部缓存</strong>
+                <small
+                  >当前占用
+                  {{ formatCacheSize(cacheSummary.totalBytes) }}</small
+                >
+              </div>
+              <button
+                class="secondary-button"
+                :disabled="cacheSummary.totalBytes === 0"
+                type="button"
+                @click="handleClearAllCaches"
+              >
+                <Trash2 :size="15" />清除
+              </button>
             </div>
           </section>
 

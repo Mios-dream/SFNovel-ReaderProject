@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { readReadingProgress, readingProgressKey } from "../utils/cache";
 import BookDetailView from "../components/BookDetailView.vue";
 import ExportModal from "../components/ExportModal.vue";
 import { showToast } from "../composables/useToast";
@@ -212,6 +213,13 @@ function startReading() {
   if (media === "audio") {
     if (mediaCounts.value.audio > 0) void playAudio(0);
     else openDownload();
+    return;
+  }
+  const saved = book.value
+    ? readReadingProgress(readingProgressKey("local", book.value.name))
+    : undefined;
+  if (saved && textChapterIds.value.has(saved.chapterId)) {
+    void readChapter(saved.chapterId);
     return;
   }
   const firstChapter = book.value?.chapterVolumes[0]?.chapters[0];

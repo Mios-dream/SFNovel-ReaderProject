@@ -2223,8 +2223,8 @@ svg.remote-comic-cover {
     z-index: 20;
     display: flex;
     align-items: stretch;
-    gap: 6px;
-    padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+    gap: 4px;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
     border-top: 1px solid #e9dfd0;
     background: #fff;
     box-shadow: 0 -7px 22px rgba(58, 48, 38, 0.1);
@@ -2233,7 +2233,7 @@ svg.remote-comic-cover {
   .directory-action {
     display: flex;
     min-height: 48px;
-    flex: 0 0 48px;
+    flex: 0 0 40px;
     flex-direction: column;
     align-items: center;
     justify-content: center;
@@ -2244,11 +2244,12 @@ svg.remote-comic-cover {
     background: transparent;
     font: inherit;
     font-size: 12px;
+    white-space: nowrap;
   }
   .online-action {
     display: flex;
     min-height: 48px;
-    flex: 0 0 48px;
+    flex: 0 0 40px;
     flex-direction: column;
     align-items: center;
     justify-content: center;
@@ -2259,16 +2260,18 @@ svg.remote-comic-cover {
     background: transparent;
     font: inherit;
     font-size: 12px;
+    white-space: nowrap;
   }
   .favorite-action {
     display: inline-flex;
     min-height: 48px;
-    flex: 1 1 0;
+    flex: 0.85 1 auto;
     min-width: 0;
     align-items: center;
     justify-content: center;
     gap: 5px;
-    padding: 0 11px;
+    margin-left: 2px;
+    padding: 0 10px;
     border: 0;
     border-radius: 999px;
     color: white;
@@ -2276,6 +2279,7 @@ svg.remote-comic-cover {
     font: inherit;
     font-size: 12px;
     font-weight: 600;
+    white-space: nowrap;
     transition:
       background-color 160ms ease,
       border-color 160ms ease,
@@ -2291,11 +2295,13 @@ svg.remote-comic-cover {
   .primary-action {
     display: inline-flex;
     min-height: 48px;
-    flex: 1 1 0;
+    flex: 1.15 1 auto;
     min-width: 0;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: 5px;
+    margin-left: 2px;
+    padding: 0 12px;
     border: 0;
     border-radius: 999px;
     color: #fff;
@@ -2304,6 +2310,11 @@ svg.remote-comic-cover {
     font: inherit;
     font-size: 14px;
     font-weight: 700;
+    white-space: nowrap;
+  }
+  .favorite-action > svg,
+  .primary-action > svg {
+    flex: 0 0 auto;
   }
 }
 
