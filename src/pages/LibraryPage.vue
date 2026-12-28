@@ -416,7 +416,7 @@ async function openDiscover() {
   position: absolute;
   top: 7px;
   right: 7px;
-  z-index: 2;
+  z-index: 3;
   display: inline-flex;
   align-items: center;
   gap: 3px;
