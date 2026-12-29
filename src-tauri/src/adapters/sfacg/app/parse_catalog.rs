@@ -57,8 +57,24 @@ pub(super) fn parse_chapter_catalog(response: &Value) -> Result<Vec<ChapterVolum
                         let need_fire_money = chapter
                             .get("needFireMoney")
                             .and_then(Value::as_i64)
-                            .unwrap_or(0);
-                        let access_state = if !is_vip || need_fire_money == 0 {
+                            .unwrap_or(0)
+                            .max(0);
+                        let is_available = !is_vip || need_fire_money == 0;
+                        let origin_need_fire_money = if is_available {
+                            0
+                        } else {
+                            chapter
+                                .get("originNeedFireMoney")
+                                .and_then(Value::as_i64)
+                                .max(
+                                    chapter
+                                        .get("chapterOriginFireMoney")
+                                        .and_then(Value::as_i64),
+                                )
+                                .unwrap_or(need_fire_money)
+                                .max(need_fire_money)
+                        };
+                        let access_state = if is_available {
                             TextAccessState::Available
                         } else {
                             TextAccessState::Unavailable
@@ -73,6 +89,7 @@ pub(super) fn parse_chapter_catalog(response: &Value) -> Result<Vec<ChapterVolum
                                 .to_string(),
                             is_vip,
                             need_fire_money,
+                            origin_need_fire_money,
                             access_state,
                             downloaded: false,
                         })
@@ -157,7 +174,29 @@ mod tests {
         .unwrap();
         let chapter = &volumes[0].chapters[0];
         assert_eq!(chapter.need_fire_money, 0);
+        assert_eq!(chapter.origin_need_fire_money, 0);
         assert!(matches!(chapter.access_state, TextAccessState::Available));
+    }
+
+    #[test]
+    fn preserves_origin_price_for_discounted_vip_chapter() {
+        let volumes = parse_chapter_catalog(&json!({
+            "volumeList": [{
+                "volumeId": 1,
+                "title": "正文",
+                "chapterList": [{
+                    "chapId": 3,
+                    "title": "折扣章节",
+                    "isVip": true,
+                    "needFireMoney": 6,
+                    "originNeedFireMoney": 10
+                }]
+            }]
+        }))
+        .unwrap();
+        let chapter = &volumes[0].chapters[0];
+        assert_eq!(chapter.need_fire_money, 6);
+        assert_eq!(chapter.origin_need_fire_money, 10);
     }
 
     #[test]

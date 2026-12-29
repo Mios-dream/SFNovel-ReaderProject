@@ -7,6 +7,7 @@ import {
   Images,
   ListTree,
   LoaderCircle,
+  LockKeyholeOpen,
   MapPin,
   Maximize,
   ScrollText,
@@ -15,6 +16,8 @@ import {
 } from "@lucide/vue";
 import { useRouter } from "vue-router";
 import DrawerShell from "../components/DrawerShell.vue";
+import ChapterPurchaseCard from "../components/ChapterPurchaseCard.vue";
+import ChapterPurchaseModal from "../components/ChapterPurchaseModal.vue";
 import BackButton from "../components/ui/BackButton.vue";
 import DirectoryGroupTitle, {
   DIRECTORY_GROUP_HEIGHT,
@@ -22,8 +25,10 @@ import DirectoryGroupTitle, {
 import ReaderChrome, {
   type ReaderAction,
 } from "../components/ReaderChrome.vue";
+import { showToast } from "../composables/useToast";
 import { useVirtualRows } from "../composables/useVirtualRows";
 import type { DisplayMode } from "../types";
+import { nativeErrorMessage } from "../utils/native";
 
 import { useAuth, useLibrary, useOnline, useWorkspace } from "../desk";
 
@@ -51,6 +56,8 @@ type ComicChapterEntry = {
   title: string;
   cover?: string;
   isVip?: boolean;
+  isUnlocked?: boolean | "unknown";
+  needFireMoney?: number;
 };
 const chapters = computed<ComicChapterEntry[]>(() => {
   if (online.value)
@@ -58,6 +65,8 @@ const chapters = computed<ComicChapterEntry[]>(() => {
       id: chapter.id,
       title: chapter.title,
       isVip: chapter.isVip,
+      isUnlocked: chapter.isUnlocked,
+      needFireMoney: chapter.needFireMoney,
       // 在线目录的预览图来自上游 `expand.chapCover`，本地章节取首图兜底。
       cover: chapter.cover,
     }));
@@ -67,6 +76,59 @@ const chapters = computed<ComicChapterEntry[]>(() => {
     cover: chapter.cover,
   }));
 });
+type LockedComicChapter = {
+  id: number;
+  title: string;
+  price: number;
+};
+const lockedChapterId = ref<number | null>(null);
+const purchaseConfirmOpen = ref(false);
+const purchasingChapter = ref(false);
+
+function findLockedComicChapter(
+  chapterId?: number,
+): LockedComicChapter | undefined {
+  if (!online.value || !chapterId) return undefined;
+  const target = chapters.value.find((item) => item.id === chapterId);
+  if (!target || target.isUnlocked !== false) return undefined;
+  return {
+    id: target.id,
+    title: target.title,
+    price: Math.max(0, target.needFireMoney || 0),
+  };
+}
+
+const lockedChapter = computed<LockedComicChapter | null>(() =>
+  lockedChapterId.value
+    ? (findLockedComicChapter(lockedChapterId.value) ?? null)
+    : null,
+);
+
+function requestComicPurchase() {
+  if (!lockedChapter.value) return;
+  purchaseConfirmOpen.value = true;
+  if (auth.auth.value.appAuthenticated) {
+    void auth.loadAccountProfile(true);
+  }
+}
+
+async function confirmComicPurchase() {
+  const target = lockedChapter.value;
+  const currentBook = reading.onlineBook.value;
+  if (!target || !currentBook || purchasingChapter.value) return;
+  purchasingChapter.value = true;
+  try {
+    await reading.purchaseChapters(currentBook, "comic", [target.id]);
+    purchaseConfirmOpen.value = false;
+    lockedChapterId.value = null;
+    showToast("购买成功");
+    await openChapter(target.id);
+  } catch (error) {
+    showToast(nativeErrorMessage(error, "购买章节失败"), "error");
+  } finally {
+    purchasingChapter.value = false;
+  }
+}
 const directoryRows = computed(() => [
   { kind: "header" as const, key: "header", height: DIRECTORY_GROUP_HEIGHT },
   ...chapters.value.map((item, index) => ({
@@ -82,8 +144,11 @@ const {
   windowed: directoryWindow,
   handleScroll: handleDirectoryScroll,
 } = useVirtualRows(() => directoryRows.value);
+const activeComicChapterId = computed(
+  () => lockedChapter.value?.id ?? comicChapter.value?.id,
+);
 const chapterIndex = computed(() =>
-  chapters.value.findIndex((item) => item.id === comicChapter.value?.id),
+  chapters.value.findIndex((item) => item.id === activeComicChapterId.value),
 );
 const previousChapter = computed(() => chapters.value[chapterIndex.value - 1]);
 const nextChapter = computed(() => chapters.value[chapterIndex.value + 1]);
@@ -108,12 +173,16 @@ const progressPercent = computed(() => {
 const canGoPrevious = computed(
   () =>
     Boolean(previousChapter.value) ||
-    (displayMode.value === "paged" && pageIndex.value > 0),
+    (!lockedChapter.value &&
+      displayMode.value === "paged" &&
+      pageIndex.value > 0),
 );
 const canGoNext = computed(
   () =>
     Boolean(nextChapter.value) ||
-    (displayMode.value === "paged" && pageIndex.value < pageCount.value - 1),
+    (!lockedChapter.value &&
+      displayMode.value === "paged" &&
+      pageIndex.value < pageCount.value - 1),
 );
 const requestedChapterId = ref<number>();
 const onlineError = computed(() =>
@@ -241,6 +310,18 @@ function distanceBetweenPointers() {
 
 async function openChapter(chapterId?: number, showLastPage = false) {
   if (!chapterId || chapterLoading.value) return;
+  const locked = findLockedComicChapter(chapterId);
+  if (locked) {
+    requestedChapterId.value = chapterId;
+    lockedChapterId.value = chapterId;
+    directoryOpen.value = false;
+    controlsVisible.value = true;
+    if (auth.auth.value.appAuthenticated) {
+      void auth.loadAccountProfile(true);
+    }
+    return;
+  }
+  lockedChapterId.value = null;
   chapterLoading.value = true;
   requestedChapterId.value = chapterId;
   try {
@@ -283,6 +364,10 @@ async function retryOnlineLoad() {
 }
 
 function previous() {
+  if (lockedChapter.value) {
+    void openChapter(previousChapter.value?.id, displayMode.value === "paged");
+    return;
+  }
   if (displayMode.value === "paged" && pageIndex.value > 0) {
     animateCarousel("back");
     return;
@@ -291,6 +376,10 @@ function previous() {
 }
 
 function next() {
+  if (lockedChapter.value) {
+    void openChapter(nextChapter.value?.id);
+    return;
+  }
   if (displayMode.value === "paged" && pageIndex.value < pageCount.value - 1) {
     animateCarousel("forward");
     return;
@@ -330,7 +419,7 @@ function handleReaderClick(event: MouseEvent) {
   }
   const rect = readerElement.value?.getBoundingClientRect();
   if (!rect) return;
-  if (displayMode.value === "paged") {
+  if (displayMode.value === "paged" && !lockedChapter.value) {
     // 与小说翻页一致：左右三分区翻页，中间切换菜单（阈值同 pagedEngine）。
     const ratio = (event.clientX - rect.left) / Math.max(1, rect.width);
     if (ratio < 0.3) previous();
@@ -512,8 +601,26 @@ watch(
 );
 
 watch(
-  [directoryOpen, () => reading.directoryLoading.value, () => comicChapter.value?.id],
+  [directoryOpen, () => reading.directoryLoading.value, activeComicChapterId],
   () => void revealCurrentChapter(),
+);
+
+watch(
+  () => auth.auth.value.appAuthenticated,
+  async (authenticated) => {
+    if (!authenticated || !online.value || !lockedChapterId.value) return;
+    void auth.loadAccountProfile(true);
+    try {
+      await reading.loadDirectory(true);
+      if (!findLockedComicChapter(lockedChapterId.value)) {
+        const unlockedId = lockedChapterId.value;
+        lockedChapterId.value = null;
+        await openChapter(unlockedId);
+      }
+    } catch {
+      // 目录刷新失败时保留当前购买卡片。
+    }
+  },
 );
 
 watch(
@@ -539,13 +646,13 @@ watch(
 
 <template>
   <article
-    v-if="comicChapter && (!online || firstPageReady)"
+    v-if="lockedChapter || (comicChapter && (!online || firstPageReady))"
     ref="readerElement"
     class="comic-reader"
     @scroll="handleReaderScroll"
     @click="handleReaderClick"
   >
-    <div v-if="onlineError" class="comic-error-banner" @click.stop>
+    <div v-if="onlineError && !lockedChapter" class="comic-error-banner" @click.stop>
       <span>{{ onlineError }}</span>
       <button
         v-if="onlineNeedsAuth"
@@ -557,8 +664,24 @@ watch(
       <button type="button" @click="retryOnlineLoad">重试</button>
     </div>
 
-    <main class="comic-stage" :class="{ paged: displayMode === 'paged' }">
-      <template v-if="displayMode === 'vertical'">
+    <main
+      class="comic-stage"
+      :class="{ paged: displayMode === 'paged' && !lockedChapter }"
+    >
+      <div v-if="lockedChapter" class="comic-purchase-stage">
+        <ChapterPurchaseCard
+          :chapter-title="lockedChapter.title"
+          :price="lockedChapter.price"
+          :app-authenticated="auth.auth.value.appAuthenticated"
+          :profile="auth.accountProfile.value"
+          :profile-loading="auth.accountProfileLoading.value"
+          :purchasing="purchasingChapter"
+          @purchase="requestComicPurchase"
+          @login="auth.openAppCredentials()"
+          @refresh-balance="auth.loadAccountProfile(true)"
+        />
+      </div>
+      <template v-else-if="displayMode === 'vertical' && comicChapter">
         <img
           v-for="(page, index) in comicChapter.pages"
           :key="page"
@@ -571,7 +694,7 @@ watch(
         />
       </template>
       <div
-        v-else
+        v-else-if="comicChapter"
         class="comic-single-page"
         @pointerdown="handleFlipPointerDown"
         @pointermove="handleFlipPointerMove"
@@ -641,7 +764,7 @@ watch(
     <ReaderChrome
       :visible="controlsVisible"
       :subtitle="`第 ${chapterIndex + 1} 章`"
-      :title="comicChapter.title"
+      :title="lockedChapter?.title || comicChapter?.title || ''"
       :actions="comicActions"
       @back="goBack"
       @action="handleComicAction"
@@ -831,7 +954,7 @@ watch(
         <button
           v-else
           class="directory-item directory-chapter"
-          :class="{ active: row.item.id === comicChapter?.id }"
+          :class="{ active: row.item.id === activeComicChapterId }"
           @click="openChapter(row.item.id)"
         >
           <img
@@ -842,9 +965,24 @@ watch(
           />
           <strong>{{ row.item.title }}</strong>
           <span class="directory-row-meta">
-            <small v-if="row.item.isVip" class="vip-badge">VIP</small>
+            <small
+              v-if="row.item.isVip"
+              class="vip-badge"
+              :class="{ unlocked: row.item.isUnlocked === true }"
+              ><LockKeyholeOpen
+                v-if="row.item.isUnlocked === true"
+                :size="11"
+                aria-label="已解锁"
+              />{{
+                row.item.isUnlocked === true
+                  ? "VIP"
+                  : row.item.needFireMoney
+                    ? `${row.item.needFireMoney} 火券`
+                    : "VIP"
+              }}</small
+            >
             <MapPin
-              v-if="row.item.id === comicChapter?.id"
+              v-if="row.item.id === activeComicChapterId"
               class="directory-current-icon"
               :size="16"
               aria-hidden="true"
@@ -859,6 +997,20 @@ watch(
     </template>
     <div v-else class="drawer-state">暂无目录内容</div>
   </DrawerShell>
+
+  <ChapterPurchaseModal
+    :open="purchaseConfirmOpen && Boolean(lockedChapter)"
+    title="确认购买漫画章节"
+    :book-title="bookName"
+    :chapter-count="1"
+    :chapter-title="lockedChapter?.title"
+    :total-price="lockedChapter?.price ?? 0"
+    :profile="auth.accountProfile.value"
+    :profile-loading="auth.accountProfileLoading.value"
+    :purchasing="purchasingChapter"
+    @close="purchaseConfirmOpen = false"
+    @confirm="confirmComicPurchase"
+  />
 </template>
 
 <style scoped>
@@ -876,6 +1028,13 @@ watch(
   flex-direction: column;
   align-items: center;
   margin: 0 auto;
+}
+.comic-purchase-stage {
+  display: grid;
+  width: 100%;
+  min-height: 100dvh;
+  padding: 96px 18px 136px;
+  place-items: center;
 }
 .comic-page-image {
   display: block;
@@ -1071,15 +1230,21 @@ watch(
 }
 .vip-badge {
   display: inline-flex;
-  min-height: 18px;
+  min-height: 20px;
   flex: 0 0 auto;
   align-items: center;
-  padding: 0 5px;
-  border-radius: 4px;
-  color: #a45b3f;
-  background: #fbe2d4;
-  font-size: 9px;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--brand-11);
+  background: var(--brand-3);
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
+}
+.vip-badge.unlocked {
+  color: var(--success-11);
+  background: var(--success-3);
 }
 .comic-error-banner {
   position: fixed;

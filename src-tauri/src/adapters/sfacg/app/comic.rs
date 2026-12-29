@@ -99,10 +99,28 @@ impl AppClient {
                 .get("expand")
                 .and_then(|value| value.get("needFireMoney"))
                 .and_then(Value::as_i64)
-                .unwrap_or(0);
+                .or_else(|| item.get("needFireMoney").and_then(Value::as_i64))
+                .unwrap_or(0)
+                .max(0);
+            let origin_need_fire_money = item
+                .get("expand")
+                .and_then(|value| value.get("originNeedFireMoney"))
+                .and_then(Value::as_i64)
+                .or_else(|| item.get("originNeedFireMoney").and_then(Value::as_i64))
+                .unwrap_or(need_fire_money)
+                .max(need_fire_money);
             let cover = comic_chapter_cover(item);
             let is_vip =
                 item.get("isVip").and_then(Value::as_bool).unwrap_or(false) || need_fire_money > 0;
+            let is_unlocked = if !is_vip {
+                ComicUnlockState::Unlocked
+            } else if need_fire_money > 0 {
+                ComicUnlockState::Locked
+            } else if self.has_session() {
+                ComicUnlockState::Unlocked
+            } else {
+                ComicUnlockState::Unknown
+            };
             chapters.push(ComicChapter {
                 id,
                 title: item
@@ -114,10 +132,16 @@ impl AppClient {
                     .to_string(),
                 path_name: path_name.to_string(),
                 is_vip,
-                is_unlocked: if is_vip {
-                    ComicUnlockState::Unknown
+                is_unlocked,
+                need_fire_money: if is_unlocked == ComicUnlockState::Unlocked {
+                    0
                 } else {
-                    ComicUnlockState::Unlocked
+                    need_fire_money
+                },
+                origin_need_fire_money: if is_unlocked == ComicUnlockState::Unlocked {
+                    0
+                } else {
+                    origin_need_fire_money
                 },
                 cover,
             });

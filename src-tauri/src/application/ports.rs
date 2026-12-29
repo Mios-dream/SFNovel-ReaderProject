@@ -84,6 +84,15 @@ pub(crate) trait RemoteGateway: Send + Sync {
         novel_id: i64,
         media_id: Option<i64>,
     ) -> AppResult<()>;
+    /// 购买小说、有声专辑或漫画章节。
+    async fn order_chapters(
+        &self,
+        kind: &str,
+        novel_id: i64,
+        media_id: Option<i64>,
+        title_hint: Option<&str>,
+        chapter_ids: &[i64],
+    ) -> AppResult<()>;
     /// 读取当前账号资料。
     async fn account_profile(&self) -> AppResult<UserProfile>;
     /// 读取指定月份的签到日期。

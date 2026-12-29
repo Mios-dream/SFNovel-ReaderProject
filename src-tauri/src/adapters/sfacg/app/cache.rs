@@ -74,3 +74,10 @@ pub(super) fn remove(key: &str) {
         entries.remove(key);
     }
 }
+
+/// 删除键满足条件的全部缓存项。
+pub(super) fn remove_matching(predicate: impl Fn(&str) -> bool) {
+    if let Ok(mut entries) = ENTRIES.lock() {
+        entries.retain(|key, _| !predicate(key));
+    }
+}

@@ -117,6 +117,7 @@ export type Chapter = {
   title: string;
   volume: string;
   needFireMoney?: number;
+  originNeedFireMoney?: number;
   isVip?: boolean;
   /** `unknown` means the catalog only identifies a VIP chapter, not entitlement. */
   isUnlocked?: boolean | "unknown";
@@ -150,6 +151,7 @@ export type ChapterVolume = {
     title: string;
     isVip: boolean;
     needFireMoney: number;
+    originNeedFireMoney?: number;
     /** 后端只产出可读与不可读两种结果，字段本身即为权限判断依据。 */
     accessState: "available" | "unavailable";
     downloaded: boolean;

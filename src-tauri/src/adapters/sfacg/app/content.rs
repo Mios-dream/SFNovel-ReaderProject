@@ -70,4 +70,71 @@ impl AppClient {
             .await?;
         parse_chapter_catalog(&response)
     }
+
+    /// 购买小说、有声或漫画章节，并在成功后清理相关目录与内容缓存。
+    pub(crate) async fn order_chapters(
+        &self,
+        kind: &str,
+        target_id: i64,
+        chapter_ids: &[i64],
+    ) -> Result<(), AppApiError> {
+        let (path, body) = match kind {
+            "novel" => (
+                format!("/novels/{target_id}/orderedchaps"),
+                serde_json::json!({
+                    "chapIds": chapter_ids,
+                    "orderAll": false,
+                    "autoOrder": false,
+                    "orderType": "readOrder",
+                }),
+            ),
+            "audio" => (
+                format!("/albums/{target_id}/orderedchaps"),
+                serde_json::json!({
+                    "chapIds": chapter_ids,
+                    "orderAll": false,
+                    "autoOrder": false,
+                    "generalCouponRecordId": 0,
+                }),
+            ),
+            "comic" => (
+                format!("/comics/{target_id}/orderedchaps"),
+                serde_json::json!({
+                    "chapIds": chapter_ids,
+                    "orderAll": false,
+                    "autoOrder": false,
+                    "useCoupon": false,
+                }),
+            ),
+            _ => return Err(AppApiError::local("不支持的购买类型".to_string())),
+        };
+        self.post_data(&path, &body).await?;
+        match kind {
+            "novel" => {
+                self.invalidate_get(&format!("/novels/{target_id}/dirs"), &[]);
+                self.invalidate_matching(|key| {
+                    chapter_ids
+                        .iter()
+                        .any(|id| key.contains(&format!("|/Chaps/{id}")))
+                });
+            }
+            "audio" => {
+                self.invalidate_matching(|key| {
+                    key.contains("|/albumvolumes/")
+                        || chapter_ids
+                            .iter()
+                            .any(|id| key.contains(&format!("|/albumchaps/{id}")))
+                });
+            }
+            "comic" => {
+                let chaps_marker = format!("|/comics/{target_id}/chaps");
+                let pics_marker = format!("|/comics/{target_id}/chappics/");
+                self.invalidate_matching(|key| {
+                    key.contains(&chaps_marker) || key.contains(&pics_marker)
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }

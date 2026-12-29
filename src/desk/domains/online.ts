@@ -14,6 +14,8 @@ import type { Notify } from "../../composables/useToast";
 
 type OnlineDeskOptions = {
   notify: Notify;
+  /** 购买章节后强制刷新账户余额。 */
+  refreshAccountProfile: () => Promise<boolean>;
 };
 
 type ChapterIdentity = { id: number };
@@ -36,7 +38,10 @@ const DIRECTORY_CACHE_LIMIT = 6;
  * 释放。文字章节会保留在内存中，并在打开一章后预取前后相邻章节，减少连续阅读
  * 时的等待；漫画按页懒加载，有声通过原生媒体协议流式播放。
  */
-export function createOnlineDesk({ notify }: OnlineDeskOptions) {
+export function createOnlineDesk({
+  notify,
+  refreshAccountProfile,
+}: OnlineDeskOptions) {
   const onlineBook = ref<Novel>();
   const onlineMode = ref<MediaType>("novel");
   const pendingChapterId = ref<number>();
@@ -47,6 +52,7 @@ export function createOnlineDesk({ notify }: OnlineDeskOptions) {
   const directoryError = ref("");
   const chapterLoading = ref(false);
   const chapterError = ref("");
+  const purchasingChapters = ref(false);
   const textChapter = ref<OnlineTextChapter>();
   const comicChapter = ref<OnlineComicChapter>();
   const audioTrack = ref<OnlineAudioTrack>();
@@ -74,6 +80,8 @@ export function createOnlineDesk({ notify }: OnlineDeskOptions) {
         title: chapter.title,
         volume: volume.title,
         isVip: chapter.isVip,
+        needFireMoney: chapter.needFireMoney,
+        isUnlocked: chapter.accessState === "available",
       })),
     ),
   );
@@ -385,8 +393,56 @@ export function createOnlineDesk({ notify }: OnlineDeskOptions) {
   }
 
   async function prefetchOnlineTextNeighbors(chapterId: number) {
-    const ids = surroundingChapterIds(textChapters.value, chapterId);
+    const ids = surroundingChapterIds(textChapters.value, chapterId).filter(
+      (id) => {
+        const target = textChapters.value.find((item) => item.id === id);
+        return !target || !target.isVip || target.isUnlocked;
+      },
+    );
     await Promise.allSettled(ids.map(fetchOnlineTextChapter));
+  }
+
+  /**
+   * 购买指定章节并刷新目录与账户余额。
+   * 失败时抛出原始错误，由调用方决定提示文案。
+   */
+  async function purchaseChapters(
+    book: Novel,
+    mode: MediaType,
+    chapterIds: number[],
+  ) {
+    const uniqueIds = [...new Set(chapterIds.filter((id) => id > 0))];
+    if (!uniqueIds.length) return undefined;
+    purchasingChapters.value = true;
+    try {
+      await invoke<void>("order_chapters", {
+        kind: mode,
+        novelId: book.novelId,
+        mediaId: book.mediaId ?? null,
+        titleHint: book.novelName,
+        chapterIds: uniqueIds,
+      });
+      for (const id of uniqueIds) {
+        textChapterCache.delete(id);
+        comicChapterCache.delete(id);
+        audioTrackCache.delete(id);
+      }
+      const key = directoryKey(book, mode);
+      const snapshot = await loadDirectorySnapshot(book, mode, true, true);
+      if (
+        onlineBook.value &&
+        directoryKey(onlineBook.value, onlineMode.value) === key
+      ) {
+        textVolumes.value = snapshot.textVolumes;
+        audioChapters.value = snapshot.audioChapters;
+        comicChapters.value = snapshot.comicChapters;
+        loadedDirectoryKey = key;
+      }
+      void refreshAccountProfile();
+      return snapshot;
+    } finally {
+      purchasingChapters.value = false;
+    }
   }
 
   async function openOnlineTextChapter(chapterId: number, silent = false) {
@@ -527,6 +583,7 @@ export function createOnlineDesk({ notify }: OnlineDeskOptions) {
     directoryError,
     chapterLoading,
     chapterError,
+    purchasingChapters,
     textChapter,
     comicChapter,
     audioTrack,
@@ -536,6 +593,7 @@ export function createOnlineDesk({ notify }: OnlineDeskOptions) {
     loadDirectory,
     loadDirectorySnapshot,
     pickerCatalog,
+    purchaseChapters,
     openOnlineTextChapter,
     peekOnlineTextChapter,
     openOnlineComicChapter,

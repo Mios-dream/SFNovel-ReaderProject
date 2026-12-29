@@ -199,10 +199,12 @@ impl<'a, R: RemoteGateway, G: AuthGateway> AuthService<'a, R, G> {
     ///
     /// # 错误
     /// 未登录或上游资料接口失败时返回错误。
-    pub(crate) async fn profile(&self) -> AppResult<UserProfile> {
-        if let Some(profile) = self.state.cached_profile() {
-            self.remember_profile_name(&profile);
-            return Ok(profile);
+    pub(crate) async fn profile(&self, force: bool) -> AppResult<UserProfile> {
+        if !force {
+            if let Some(profile) = self.state.cached_profile() {
+                self.remember_profile_name(&profile);
+                return Ok(profile);
+            }
         }
         let profile = match self.remote.account_profile().await {
             Ok(profile) => profile,

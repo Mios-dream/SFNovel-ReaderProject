@@ -377,6 +377,8 @@ mod tests {
             path_name: format!("c{id}"),
             is_vip: true,
             is_unlocked: unlock,
+            need_fire_money: 0,
+            origin_need_fire_money: 0,
             cover: None,
         }
     }

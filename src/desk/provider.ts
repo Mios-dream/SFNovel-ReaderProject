@@ -64,7 +64,10 @@ export function useDeskProvider() {
     },
     notify,
   });
-  const online = createOnlineDesk({ notify });
+  const online = createOnlineDesk({
+    notify,
+    refreshAccountProfile: () => auth.loadAccountProfile(true),
+  });
   const remote = createRemoteDesk({
     auth: auth.auth,
     notify,
@@ -77,6 +80,9 @@ export function useDeskProvider() {
     loadCatalog: (novel, mode) =>
       online.pickerCatalog(novel, mode, remote.isSessionActive()),
     loadDetail: remote.resolveDetail,
+    loadAccountProfile: auth.loadAccountProfile,
+    openAppCredentials: auth.openAppCredentials,
+    purchaseChapters: online.purchaseChapters,
     enqueueDownload: async (mode, novel, chapterIds) => {
       await jobs.createDownload(mode, novel, chapterIds);
     },

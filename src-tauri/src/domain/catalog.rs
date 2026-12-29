@@ -259,6 +259,9 @@ pub(crate) struct ChapterSummary {
     pub(crate) is_vip: bool,
     /// 当前会话购买该章节仍需支付的火券数量。
     pub(crate) need_fire_money: i64,
+    /// 该章节折扣前的原始火券价格。
+    #[serde(default)]
+    pub(crate) origin_need_fire_money: i64,
     /// 当前会话可确认的访问状态。
     pub(crate) access_state: TextAccessState,
     /// 该章节是否已经存在于本地书库。
@@ -300,6 +303,10 @@ pub(crate) struct AudioChapter {
     pub(crate) is_vip: bool,
     /// 当前账号是否已解锁该章节。
     pub(crate) is_unlocked: bool,
+    /// 当前会话购买该章节仍需支付的火券数量。
+    pub(crate) need_fire_money: i64,
+    /// 该章节折扣前的原始火券价格。
+    pub(crate) origin_need_fire_money: i64,
 }
 
 /// 单个 SF 作品的有声目录。
@@ -325,6 +332,12 @@ pub(crate) struct AudioChapterSummary {
     pub(crate) is_vip: bool,
     /// 当前账号是否已解锁该章节。
     pub(crate) is_unlocked: bool,
+    /// 当前会话购买该章节仍需支付的火券数量。
+    #[serde(default)]
+    pub(crate) need_fire_money: i64,
+    /// 该章节折扣前的原始火券价格。
+    #[serde(default)]
+    pub(crate) origin_need_fire_money: i64,
     /// 该章节是否已经下载到本地。
     pub(crate) downloaded: bool,
 }
@@ -391,6 +404,10 @@ pub(crate) struct ComicChapter {
     pub(crate) is_vip: bool,
     /// 当前账号的解锁状态。
     pub(crate) is_unlocked: ComicUnlockState,
+    /// 当前会话购买该章节仍需支付的火券数量。
+    pub(crate) need_fire_money: i64,
+    /// 该章节折扣前的原始火券价格。
+    pub(crate) origin_need_fire_money: i64,
     /// 章节预览图地址（上游 `expand.chapCover`），缺失时目录退回占位图。
     pub(crate) cover: Option<String>,
 }
@@ -416,6 +433,12 @@ pub(crate) struct ComicChapterSummary {
     pub(crate) is_vip: bool,
     /// 当前账号的解锁状态。
     pub(crate) is_unlocked: ComicUnlockState,
+    /// 当前会话购买该章节仍需支付的火券数量。
+    #[serde(default)]
+    pub(crate) need_fire_money: i64,
+    /// 该章节折扣前的原始火券价格。
+    #[serde(default)]
+    pub(crate) origin_need_fire_money: i64,
     /// 该章节是否已经下载到本地。
     pub(crate) downloaded: bool,
     /// 章节预览图地址；上游没有 `chapCover` 时为 `None`。

@@ -28,10 +28,13 @@ import {
   X,
 } from "@lucide/vue";
 import AudioPlayerDrawer from "../components/AudioPlayerDrawer.vue";
+import ChapterPurchaseCard from "../components/ChapterPurchaseCard.vue";
+import ChapterPurchaseModal from "../components/ChapterPurchaseModal.vue";
 import DrawerShell from "../components/DrawerShell.vue";
 import BackButton from "../components/ui/BackButton.vue";
 import { useVirtualRows } from "../composables/useVirtualRows";
 import { reportError, showToast } from "../composables/useToast";
+import { nativeErrorMessage } from "../utils/native";
 import { asRecord, readPreference, writePreference } from "../utils/preferences";
 
 import { useAuth, useLibrary, useOnline, useWorkspace } from "../desk";
@@ -121,6 +124,7 @@ type ReaderAudioTrack = {
   volume?: string;
   isVip?: boolean;
   isUnlocked?: boolean;
+  needFireMoney?: number;
 };
 const tracks = computed<ReaderAudioTrack[]>(() => {
   if (online.value)
@@ -131,6 +135,7 @@ const tracks = computed<ReaderAudioTrack[]>(() => {
       volume: chapter.volume,
       isVip: chapter.isVip === true,
       isUnlocked: chapter.isUnlocked === true,
+      needFireMoney: chapter.needFireMoney ?? 0,
     }));
   return (library.localBook.value?.audioTracks || []).map((track, index) => ({
     key: `local-${index}-${track.href}`,
@@ -214,6 +219,41 @@ const compactViewport = ref(
     window.matchMedia("(max-width: 800px)").matches,
 );
 const currentTrack = computed(() => tracks.value[trackIndex.value]);
+const purchaseConfirmOpen = ref(false);
+const purchasingTrack = ref(false);
+
+function isTrackLocked(track?: ReaderAudioTrack) {
+  return Boolean(online.value && track?.isVip && !track.isUnlocked);
+}
+
+const currentTrackLocked = computed(() => isTrackLocked(currentTrack.value));
+
+function requestAudioPurchase() {
+  if (!currentTrackLocked.value) return;
+  if (!auth.auth.value.appAuthenticated) {
+    auth.openAppCredentials();
+    return;
+  }
+  purchaseConfirmOpen.value = true;
+  void auth.loadAccountProfile(true);
+}
+
+async function confirmAudioPurchase() {
+  const track = currentTrack.value;
+  const currentBook = reading.onlineBook.value;
+  if (!track?.id || !currentBook || purchasingTrack.value) return;
+  purchasingTrack.value = true;
+  try {
+    await reading.purchaseChapters(currentBook, "audio", [track.id]);
+    purchaseConfirmOpen.value = false;
+    showToast("购买成功");
+    await selectTrack(trackIndex.value, true);
+  } catch (error) {
+    showToast(nativeErrorMessage(error, "购买章节失败"), "error");
+  } finally {
+    purchasingTrack.value = false;
+  }
+}
 const currentTrackHref = computed(() => {
   const track = currentTrack.value;
   if (!track) return undefined;
@@ -566,6 +606,10 @@ function pause() {
 
 function togglePlayback() {
   if (playbackLoading.value) return;
+  if (currentTrackLocked.value) {
+    requestAudioPurchase();
+    return;
+  }
   if (online.value && (!tracks.value.length || !currentTrackHref.value)) {
     void retryOnlineAudio(true);
     return;
@@ -585,6 +629,19 @@ async function selectTrack(index: number, shouldPlay = playing.value) {
   if (online.value) {
     if (!track?.id) return;
     if (playing.value) pause();
+    if (isTrackLocked(track)) {
+      trackIndex.value = target;
+      currentTime.value = 0;
+      timelinePosition.value = 0;
+      seeking.value = false;
+      duration.value = 0;
+      pendingPlay = false;
+      closePlaylistDrawer();
+      if (auth.auth.value.appAuthenticated) {
+        void auth.loadAccountProfile(true);
+      }
+      return;
+    }
     if (shouldPlay) {
       const payload = await reading.loadOnlineAudioTrack(track.id, true);
       if (!payload) return;
@@ -694,6 +751,19 @@ watch(
   () => void revealCurrentTrack(),
 );
 
+watch(
+  () => auth.auth.value.appAuthenticated,
+  async (authenticated) => {
+    if (!authenticated || !online.value || !currentTrackLocked.value) return;
+    void auth.loadAccountProfile(true);
+    try {
+      await reading.loadDirectory(true);
+    } catch {
+      // 目录刷新失败时保留购买卡片。
+    }
+  },
+);
+
 function goBack() {
   workspace.back();
 }
@@ -765,7 +835,22 @@ async function retryOnlineAudio(shouldPlay = true) {
           @pause="playing = false"
           @ended="handleEnded"
         />
-        <div class="timeline">
+        <div v-if="currentTrackLocked && currentTrack" class="audio-purchase-wrap">
+          <ChapterPurchaseCard
+            compact
+            :chapter-title="currentTrack.title"
+            :volume-title="currentTrack.volume"
+            :price="currentTrack.needFireMoney ?? 0"
+            :app-authenticated="auth.auth.value.appAuthenticated"
+            :profile="auth.accountProfile.value"
+            :profile-loading="auth.accountProfileLoading.value"
+            :purchasing="purchasingTrack"
+            @purchase="requestAudioPurchase"
+            @login="auth.openAppCredentials()"
+            @refresh-balance="auth.loadAccountProfile(true)"
+          />
+        </div>
+        <div v-else class="timeline">
           <input
             type="range"
             min="0"
@@ -1165,7 +1250,13 @@ async function retryOnlineAudio(shouldPlay = true) {
             v-else-if="row.track.isVip"
             :size="14"
             aria-label="VIP 章节"
-          /><small v-if="row.track.isVip">VIP</small></span
+          /><small v-if="row.track.isVip">{{
+            row.track.isUnlocked === true
+              ? "VIP"
+              : row.track.needFireMoney
+                ? `${row.track.needFireMoney} 火券`
+                : "VIP"
+          }}</small></span
         >
         <Play v-if="row.index === trackIndex && !playing" :size="16" />
         <Pause v-else-if="row.index === trackIndex" :size="16" />
@@ -1175,6 +1266,20 @@ async function retryOnlineAudio(shouldPlay = true) {
         aria-hidden="true"
       ></div>
     </DrawerShell>
+
+    <ChapterPurchaseModal
+      :open="purchaseConfirmOpen && Boolean(currentTrackLocked && currentTrack)"
+      title="确认购买有声章节"
+      :book-title="bookName"
+      :chapter-count="1"
+      :chapter-title="currentTrack?.title"
+      :total-price="currentTrack?.needFireMoney ?? 0"
+      :profile="auth.accountProfile.value"
+      :profile-loading="auth.accountProfileLoading.value"
+      :purchasing="purchasingTrack"
+      @close="purchaseConfirmOpen = false"
+      @confirm="confirmAudioPurchase"
+    />
   </section>
 </template>
 
@@ -1291,6 +1396,10 @@ async function retryOnlineAudio(shouldPlay = true) {
   white-space: nowrap;
 }
 .timeline {
+  width: 100%;
+  margin-top: 14px;
+}
+.audio-purchase-wrap {
   width: 100%;
   margin-top: 14px;
 }

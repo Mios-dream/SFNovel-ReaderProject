@@ -123,9 +123,15 @@ pub(super) fn walk_audio_catalog(
                     .or_else(|| inherited_volume_title.map(ToString::to_string))
                     .or_else(|| volume_id.and_then(|id| volume_titles.get(&id).cloned()))
                     .unwrap_or_else(|| "未分卷".to_string());
-                let need_fire_money = json_i64_field(value, &["needFireMoney"]);
+                let need_fire_money = json_i64_field(value, &["needFireMoney"])
+                    .unwrap_or(0)
+                    .max(0);
+                let origin_need_fire_money =
+                    json_i64_field(value, &["originNeedFireMoney", "chapterOriginFireMoney"])
+                        .unwrap_or(need_fire_money)
+                        .max(need_fire_money);
                 let is_vip = json_bool_field(value, &["isVip", "isVIP", "vip"]).unwrap_or(false)
-                    || need_fire_money.unwrap_or(0) > 0;
+                    || need_fire_money > 0;
                 let explicitly_unlocked = json_bool_field(
                     value,
                     &[
@@ -141,13 +147,20 @@ pub(super) fn walk_audio_catalog(
                 // 登录目录只对当前账户可访问的章节返回 fileName。价格为零
                 // 不能单独证明已购，未购的限免章节也可能返回零价。
                 let has_audio_source = json_text_field(value, &["fileName", "audioUrl"]).is_some();
+                let is_unlocked = !is_vip || explicitly_unlocked || has_audio_source;
                 chapters.push(AudioChapter {
                     id: chapter_id,
                     title: json_text_field(value, &["title", "ntitle", "chapterTitle"])
                         .unwrap_or_else(|| format!("章节 {chapter_id}")),
                     volume: volume_title,
                     is_vip,
-                    is_unlocked: !is_vip || explicitly_unlocked || has_audio_source,
+                    is_unlocked,
+                    need_fire_money: if is_unlocked { 0 } else { need_fire_money },
+                    origin_need_fire_money: if is_unlocked {
+                        0
+                    } else {
+                        origin_need_fire_money
+                    },
                 });
                 return;
             }
@@ -342,7 +355,7 @@ mod tests {
         let payload = json!({
             "chapterList": [
                 { "chapId": 1, "title": "免费" },
-                { "chapId": 2, "title": "限免已购", "needFireMoney": 20 },
+                { "chapId": 2, "title": "折扣未购", "needFireMoney": 12, "originNeedFireMoney": 20 },
                 { "chapId": 3, "title": "已解锁", "isVip": true, "isUnlocked": true },
                 { "chapId": 4, "title": "有音频源", "isVip": true, "fileName": "a.mp3" },
                 { "chapId": 5, "title": "未购", "isVip": true }
@@ -352,17 +365,25 @@ mod tests {
         let chapters = walk(&payload);
         let unlocked: Vec<_> = chapters
             .iter()
-            .map(|chapter| (chapter.id, chapter.is_vip, chapter.is_unlocked))
+            .map(|chapter| {
+                (
+                    chapter.id,
+                    chapter.is_vip,
+                    chapter.is_unlocked,
+                    chapter.need_fire_money,
+                    chapter.origin_need_fire_money,
+                )
+            })
             .collect();
 
         assert_eq!(
             unlocked,
             vec![
-                (1, false, true),
-                (2, true, false),
-                (3, true, true),
-                (4, true, true),
-                (5, true, false)
+                (1, false, true, 0, 0),
+                (2, true, false, 12, 20),
+                (3, true, true, 0, 0),
+                (4, true, true, 0, 0),
+                (5, true, false, 0, 0)
             ],
             "有价章节按 VIP 处理；仅当显式解锁或能拿到音频源时才算已解锁"
         );

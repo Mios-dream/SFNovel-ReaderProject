@@ -12,6 +12,8 @@ const props = withDefaults(
     align?: "center" | "sheet";
     width?: "sm" | "md" | "lg";
     tone?: "default" | "danger";
+    /** 透传到弹窗根节点的主题作用域。 */
+    theme?: "dark";
     /** 进行中的任务不允许关闭：关闭按钮、遮罩、返回键都失效。 */
     closeDisabled?: boolean;
   }>(),
@@ -26,7 +28,7 @@ function close() {
 </script>
 
 <template>
-  <ModalShell :open="open" :align="align" @close="close">
+  <ModalShell :open="open" :align="align" :theme="theme" @close="close">
     <section
       class="ui-dialog glass"
       :class="[`ui-dialog--${width}`, `ui-dialog--${align}`]"

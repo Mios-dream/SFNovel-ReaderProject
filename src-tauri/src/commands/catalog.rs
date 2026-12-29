@@ -1,12 +1,14 @@
 //! 远程目录、详情和书架命令。
 
 use crate::application::catalog::CatalogService;
+use crate::application::state::AuthSessionState;
 use crate::domain::catalog::{
     AudioCatalog, BookCommentPage, BookCommentReplyPage, BookshelfCollection, ChapterVolume,
     ComicCatalog, DiscoverFeed, NovelDetail, SearchNovel,
 };
 use crate::domain::error::AppResult;
 use crate::domain::ids::NovelId;
+use tauri::Manager;
 
 #[tauri::command]
 /// 搜索 SF 作品。
@@ -293,4 +295,22 @@ pub(crate) async fn remove_remote_favorite(
     CatalogService::new(&remote, &storage, &storage)
         .remove_favorite(&kind, novel_id, media_id)
         .await
+}
+
+#[tauri::command]
+/// 购买小说、有声专辑或漫画章节，并在成功后清空账户资料缓存以便刷新余额。
+pub(crate) async fn order_chapters(
+    app: tauri::AppHandle,
+    kind: String,
+    novel_id: i64,
+    media_id: Option<i64>,
+    title_hint: Option<String>,
+    chapter_ids: Vec<i64>,
+) -> AppResult<()> {
+    let (remote, storage) = super::runtime(&app).await?;
+    CatalogService::new(&remote, &storage, &storage)
+        .order_chapters(&kind, novel_id, media_id, title_hint, chapter_ids)
+        .await?;
+    app.state::<AuthSessionState>().clear_profile_cache();
+    Ok(())
 }

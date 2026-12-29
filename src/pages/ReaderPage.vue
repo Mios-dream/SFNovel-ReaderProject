@@ -46,12 +46,16 @@ import {
   writePreference,
 } from "../utils/preferences";
 import DrawerShell from "../components/DrawerShell.vue";
+import ChapterPurchaseCard from "../components/ChapterPurchaseCard.vue";
+import ChapterPurchaseModal from "../components/ChapterPurchaseModal.vue";
 import DirectoryGroupTitle, {
   DIRECTORY_GROUP_HEIGHT,
 } from "../components/DirectoryGroupTitle.vue";
 import ReaderChrome, {
   type ReaderAction,
 } from "../components/ReaderChrome.vue";
+import { showToast } from "../composables/useToast";
+import { nativeErrorMessage } from "../utils/native";
 
 import { useAuth, useLibrary, useOnline, useWorkspace } from "../desk";
 
@@ -227,6 +231,7 @@ type DirectoryChapter = {
   title: string;
   isVip?: boolean;
   isUnlocked?: boolean;
+  needFireMoney?: number;
 };
 type DirectoryVolume = { title: string; chapters: DirectoryChapter[] };
 const directoryVolumes = computed<DirectoryVolume[]>(() => {
@@ -238,6 +243,7 @@ const directoryVolumes = computed<DirectoryVolume[]>(() => {
         title: item.title,
         isVip: item.isVip,
         isUnlocked: item.accessState === "available",
+        needFireMoney: item.needFireMoney,
       })),
     }));
   }
@@ -258,6 +264,7 @@ type DirectoryRow =
       title: string;
       isVip?: boolean;
       isUnlocked?: boolean;
+      needFireMoney?: number;
     };
 const DIRECTORY_VOLUME_HEIGHT = DIRECTORY_GROUP_HEIGHT;
 const DIRECTORY_CHAPTER_HEIGHT = 48;
@@ -276,6 +283,7 @@ const directoryRows = computed<DirectoryRow[]>(() =>
       title: item.title,
       isVip: item.isVip,
       isUnlocked: item.isUnlocked,
+      needFireMoney: item.needFireMoney,
     })),
   ]),
 );
@@ -339,7 +347,83 @@ const bookProgressKey = computed(() => {
   return name ? readingProgressKey("local", name) : "";
 });
 
+type LockedChapter = {
+  id: number;
+  title: string;
+  volume?: string;
+  price: number;
+};
+
+const lockedChapterId = ref<number | null>(null);
+const purchaseTarget = ref<LockedChapter | null>(null);
+const purchasingChapter = ref(false);
+
+function findLockedTextChapter(chapterId?: number): LockedChapter | undefined {
+  if (!online.value || !chapterId) return undefined;
+  const target = reading.textChapters.value.find(
+    (item) => item.id === chapterId,
+  );
+  if (!target || !target.isVip || target.isUnlocked) return undefined;
+  return {
+    id: target.id,
+    title: target.title,
+    volume: target.volume,
+    price: Math.max(0, target.needFireMoney || 0),
+  };
+}
+
+const lockedChapter = computed<LockedChapter | null>(() =>
+  lockedChapterId.value
+    ? (findLockedTextChapter(lockedChapterId.value) ?? null)
+    : null,
+);
+
+const nextLockedVerticalChapter = computed<LockedChapter | null>(() => {
+  if (
+    !online.value ||
+    displayMode.value !== "vertical" ||
+    lockedChapter.value ||
+    !verticalChapters.value.length
+  ) {
+    return null;
+  }
+  const last = verticalChapters.value[verticalChapters.value.length - 1];
+  const idx = chapters.value.findIndex((item) => item.id === last.id);
+  const nextMeta = idx >= 0 ? chapters.value[idx + 1] : undefined;
+  return nextMeta ? (findLockedTextChapter(nextMeta.id) ?? null) : null;
+});
+
+function requestChapterPurchase(target: LockedChapter) {
+  purchaseTarget.value = target;
+  if (auth.auth.value.appAuthenticated) {
+    void auth.loadAccountProfile(true);
+  }
+}
+
+async function confirmChapterPurchase() {
+  const target = purchaseTarget.value;
+  const book = reading.onlineBook.value;
+  if (!target || !book || purchasingChapter.value) return;
+  purchasingChapter.value = true;
+  try {
+    await reading.purchaseChapters(book, "novel", [target.id]);
+    purchaseTarget.value = null;
+    showToast("购买成功");
+    if (lockedChapterId.value === target.id) {
+      lockedChapterId.value = null;
+      await openChapter(target.id);
+    } else if (displayMode.value === "vertical") {
+      void appendNextVerticalChapter();
+    }
+  } catch (error) {
+    showToast(nativeErrorMessage(error, "购买章节失败"), "error");
+  } finally {
+    purchasingChapter.value = false;
+  }
+}
+
 const activeChapter = computed(() => {
+  if (lockedChapter.value) return lockedChapter.value;
   if (displayMode.value === "vertical" && activeVerticalChapterId.value) {
     const found = verticalChapters.value.find(
       (item) => item.id === activeVerticalChapterId.value,
@@ -531,13 +615,13 @@ async function handlePagedBoundary(direction: "previous" | "next") {
 }
 
 const canGoPrevious = computed(() =>
-  displayMode.value === "vertical"
+  lockedChapter.value || displayMode.value === "vertical"
     ? Boolean(previousChapter.value)
     : pageIndex.value > 0 || Boolean(previousChapter.value),
 );
 
 const canGoNext = computed(() =>
-  displayMode.value === "vertical"
+  lockedChapter.value || displayMode.value === "vertical"
     ? Boolean(nextChapter.value)
     : pageIndex.value < pageCount.value - 1 || Boolean(nextChapter.value),
 );
@@ -559,6 +643,7 @@ async function prepareNeighbor(direction: "previous" | "next") {
   const target =
     direction === "previous" ? previousChapter.value : nextChapter.value;
   if (!target) return undefined;
+  if (findLockedTextChapter(target.id)) return undefined;
   if (online.value) {
     const payload = await reading.peekOnlineTextChapter(target.id);
     if (!payload) return undefined;
@@ -668,6 +753,21 @@ async function openChapter(
   } = {},
 ) {
   if (!chapterId || chapterLoading.value) return;
+  const locked = findLockedTextChapter(chapterId);
+  if (locked) {
+    window.clearTimeout(loadingToastTimer);
+    loadingToastTimer = undefined;
+    clearPagedToast();
+    requestedChapterId.value = chapterId;
+    lockedChapterId.value = chapterId;
+    directoryOpen.value = false;
+    controlsVisible.value = true;
+    if (auth.auth.value.appAuthenticated) {
+      void auth.loadAccountProfile(true);
+    }
+    return;
+  }
+  lockedChapterId.value = null;
   chapterLoading.value = true;
   requestedChapterId.value = chapterId;
   let failed = false;
@@ -834,7 +934,7 @@ async function appendNextVerticalChapter() {
   if (!last) return;
   const idx = chapters.value.findIndex((item) => item.id === last.id);
   const nextMeta = idx >= 0 ? chapters.value[idx + 1] : undefined;
-  if (!nextMeta) return;
+  if (!nextMeta || findLockedTextChapter(nextMeta.id)) return;
   if (verticalChapters.value.some((item) => item.id === nextMeta.id)) return;
 
   const token = verticalStreamToken;
@@ -866,7 +966,7 @@ async function prependPreviousVerticalChapter() {
   if (!first) return;
   const idx = chapters.value.findIndex((item) => item.id === first.id);
   const prevMeta = idx > 0 ? chapters.value[idx - 1] : undefined;
-  if (!prevMeta) return;
+  if (!prevMeta || findLockedTextChapter(prevMeta.id)) return;
   if (verticalChapters.value.some((item) => item.id === prevMeta.id)) return;
 
   const token = verticalStreamToken;
@@ -936,6 +1036,12 @@ function updateScrollProgress() {
 }
 
 function previous() {
+  if (lockedChapter.value) {
+    void openChapter(previousChapter.value?.id, {
+      atEnd: displayMode.value === "paged",
+    });
+    return;
+  }
   if (displayMode.value === "paged") {
     goPrev();
     return;
@@ -944,6 +1050,10 @@ function previous() {
 }
 
 function next() {
+  if (lockedChapter.value) {
+    void openChapter(nextChapter.value?.id);
+    return;
+  }
   if (displayMode.value === "paged") {
     goNext();
     return;
@@ -974,8 +1084,8 @@ function setDisplayMode(mode: DisplayMode) {
 }
 
 function handleReaderClick(event: MouseEvent) {
-  // 翻页模式下的点击（翻页与菜单显隐）由翻页引擎统一处理。
-  if (displayMode.value === "paged") return;
+  // 翻页模式下的点击（翻页与菜单显隐）由翻页引擎统一处理；购买卡片状态允许点击背景显隐菜单。
+  if (displayMode.value === "paged" && !lockedChapter.value) return;
   const rect = readerElement.value?.getBoundingClientRect();
   if (!rect) return;
   const localY = event.clientY - rect.top;
@@ -1112,6 +1222,37 @@ watch(
   () => void revealCurrentChapter(),
 );
 
+watch(
+  () => nextLockedVerticalChapter.value?.id,
+  (id) => {
+    if (id && auth.auth.value.appAuthenticated && !auth.accountProfile.value) {
+      void auth.loadAccountProfile();
+    }
+  },
+);
+
+watch(
+  () => auth.auth.value.appAuthenticated,
+  async (authenticated) => {
+    if (!authenticated || !online.value) return;
+    if (!lockedChapterId.value && !nextLockedVerticalChapter.value) return;
+    void auth.loadAccountProfile(true);
+    try {
+      await reading.loadDirectory(true);
+      if (
+        lockedChapterId.value &&
+        !findLockedTextChapter(lockedChapterId.value)
+      ) {
+        const unlockedId = lockedChapterId.value;
+        lockedChapterId.value = null;
+        await openChapter(unlockedId);
+      }
+    } catch {
+      // 目录刷新失败时保留当前提示状态。
+    }
+  },
+);
+
 onBeforeUnmount(() => {
   unmounted = true;
   window.clearTimeout(loadingToastTimer);
@@ -1125,16 +1266,16 @@ onBeforeUnmount(() => {
 
 <template>
   <article
-    v-if="chapter"
+    v-if="chapter || lockedChapter"
     ref="readerElement"
     class="reader"
-    :class="{ 'paged-reader': displayMode === 'paged' }"
+    :class="{ 'paged-reader': displayMode === 'paged' && !lockedChapter }"
     :data-theme="isDark ? 'dark' : undefined"
     :style="readerThemeVars"
     @click="handleReaderClick"
     @scroll.passive="updateScrollProgress"
   >
-    <div v-if="onlineError" class="reader-error-banner" @click.stop>
+    <div v-if="onlineError && !lockedChapter" class="reader-error-banner" @click.stop>
       <span>{{ onlineError }}</span>
       <button
         v-if="onlineNeedsAuth"
@@ -1149,9 +1290,23 @@ onBeforeUnmount(() => {
     <main
       ref="stageElement"
       class="reader-stage"
-      :class="{ paged: displayMode === 'paged' }"
+      :class="{ paged: displayMode === 'paged' && !lockedChapter }"
     >
-      <div v-if="displayMode === 'vertical'" class="vertical-stream">
+      <div v-if="lockedChapter" class="reader-purchase-stage">
+        <ChapterPurchaseCard
+          :chapter-title="lockedChapter.title"
+          :volume-title="lockedChapter.volume"
+          :price="lockedChapter.price"
+          :app-authenticated="auth.auth.value.appAuthenticated"
+          :profile="auth.accountProfile.value"
+          :profile-loading="auth.accountProfileLoading.value"
+          :purchasing="purchasingChapter"
+          @purchase="requestChapterPurchase(lockedChapter)"
+          @login="auth.openAppCredentials()"
+          @refresh-balance="auth.loadAccountProfile(true)"
+        />
+      </div>
+      <div v-else-if="displayMode === 'vertical'" class="vertical-stream">
         <section
           v-for="item in verticalChapters"
           :key="item.id"
@@ -1175,8 +1330,23 @@ onBeforeUnmount(() => {
           <LoaderCircle class="spin" :size="16" />
           <span>正在加载下一章</span>
         </div>
+        <div v-else-if="nextLockedVerticalChapter" class="vertical-purchase-wrap">
+          <ChapterPurchaseCard
+            compact
+            :chapter-title="nextLockedVerticalChapter.title"
+            :volume-title="nextLockedVerticalChapter.volume"
+            :price="nextLockedVerticalChapter.price"
+            :app-authenticated="auth.auth.value.appAuthenticated"
+            :profile="auth.accountProfile.value"
+            :profile-loading="auth.accountProfileLoading.value"
+            :purchasing="purchasingChapter"
+            @purchase="requestChapterPurchase(nextLockedVerticalChapter)"
+            @login="auth.openAppCredentials()"
+            @refresh-balance="auth.loadAccountProfile(true)"
+          />
+        </div>
       </div>
-      <div v-else class="page-flip-frame">
+      <div v-else-if="chapter" class="page-flip-frame">
         <canvas ref="readerCanvas" class="page-flip-canvas" />
         <header
           v-show="!controlsVisible"
@@ -1207,7 +1377,7 @@ onBeforeUnmount(() => {
     <ReaderChrome
       :visible="controlsVisible"
       :subtitle="activeChapter?.volume"
-      :title="activeChapter?.title || chapter.title"
+      :title="activeChapter?.title || chapter?.title || ''"
       :actions="readerActions"
       :dark="isDark"
       @back="goBack"
@@ -1483,7 +1653,13 @@ onBeforeUnmount(() => {
                 v-if="row.isUnlocked === true"
                 :size="12"
                 aria-label="已解锁"
-              />VIP</small
+              />{{
+                row.isUnlocked === true
+                  ? "VIP"
+                  : row.needFireMoney
+                    ? `${row.needFireMoney} 火券`
+                    : "VIP"
+              }}</small
             >
             <MapPin
               v-if="row.id === activeChapter?.id"
@@ -1501,6 +1677,21 @@ onBeforeUnmount(() => {
     </template>
     <div v-else class="drawer-state">暂无目录内容</div>
   </DrawerShell>
+
+  <ChapterPurchaseModal
+    :open="Boolean(purchaseTarget)"
+    title="确认购买章节"
+    :book-title="bookName"
+    :chapter-count="1"
+    :chapter-title="purchaseTarget?.title"
+    :total-price="purchaseTarget?.price ?? 0"
+    :profile="auth.accountProfile.value"
+    :profile-loading="auth.accountProfileLoading.value"
+    :purchasing="purchasingChapter"
+    :dark="isDark"
+    @close="purchaseTarget = null"
+    @confirm="confirmChapterPurchase"
+  />
 
   <div
     v-if="eyeCare"
@@ -1533,6 +1724,15 @@ onBeforeUnmount(() => {
   min-height: 100%;
   margin: 0 auto;
   /* padding: 90px 24px 104px; */
+}
+.reader-purchase-stage {
+  display: grid;
+  min-height: 100dvh;
+  padding: 96px 18px 136px;
+  place-items: center;
+}
+.vertical-purchase-wrap {
+  padding: 4px 16px 28px;
 }
 .vertical-stream {
   display: flex;

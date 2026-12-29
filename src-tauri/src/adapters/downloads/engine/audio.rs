@@ -390,6 +390,8 @@ mod tests {
             volume: "第一卷".to_string(),
             is_vip: false,
             is_unlocked: true,
+            need_fire_money: 0,
+            origin_need_fire_money: 0,
         }
     }
 

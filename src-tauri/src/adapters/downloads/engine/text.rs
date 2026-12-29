@@ -553,6 +553,7 @@ mod tests {
             title: title.to_string(),
             is_vip,
             need_fire_money: 0,
+            origin_need_fire_money: 0,
             access_state: TextAccessState::Available,
             downloaded: false,
         }

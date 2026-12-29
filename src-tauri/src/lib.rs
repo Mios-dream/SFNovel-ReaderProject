@@ -190,6 +190,7 @@ pub fn run() {
             commands::catalog::get_bookshelf,
             commands::catalog::add_remote_favorite,
             commands::catalog::remove_remote_favorite,
+            commands::catalog::order_chapters,
             commands::reading::load_online_text_chapter,
             commands::reading::load_online_comic_chapter,
             commands::reading::load_online_audio_track,

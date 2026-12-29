@@ -221,6 +221,11 @@ impl AppClient {
         cache::remove(&self.cache_key(path, query, true));
     }
 
+    /// 按路径片段清理进程内 GET 缓存，供购买章节后刷新目录与正文缓存。
+    pub(super) fn invalidate_matching(&self, predicate: impl Fn(&str) -> bool) {
+        cache::remove_matching(predicate);
+    }
+
     /// 请求 App API 资源，并保留可分类的上游失败信息。
     pub(crate) async fn get_data_typed(
         &self,

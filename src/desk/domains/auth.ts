@@ -45,6 +45,7 @@ export function createAuthDesk(notify: Notify) {
   const loginBusy = ref(false);
   let accountProfileLoadedAt = 0;
   let accountProfileRequest: Promise<boolean> | undefined;
+  let accountProfileRequestId = 0;
 
   function clearAccountProfileCache() {
     accountProfile.value = undefined;
@@ -72,17 +73,22 @@ export function createAuthDesk(notify: Notify) {
     ) {
       return true;
     }
-    if (accountProfileRequest) return accountProfileRequest;
+    if (!force && accountProfileRequest) return accountProfileRequest;
+    const requestId = ++accountProfileRequestId;
     const request = (async () => {
       accountProfileLoading.value = true;
       accountProfileError.value = "";
       try {
-        const profile = await invoke<UserProfile>("get_account_profile");
+        const profile = await invoke<UserProfile>("get_account_profile", {
+          force,
+        });
+        if (requestId !== accountProfileRequestId) return true;
         accountProfile.value = profile;
         accountProfileLoadedAt = Date.now();
         auth.value = { ...auth.value, userName: profile.nickName };
         return true;
       } catch (error) {
+        if (requestId !== accountProfileRequestId) return false;
         clearAccountProfileCache();
         accountProfileError.value = nativeErrorMessage(
           error,
@@ -91,7 +97,9 @@ export function createAuthDesk(notify: Notify) {
         await refreshAuthStatus();
         return false;
       } finally {
-        accountProfileLoading.value = false;
+        if (requestId === accountProfileRequestId) {
+          accountProfileLoading.value = false;
+        }
       }
     })();
     accountProfileRequest = request;

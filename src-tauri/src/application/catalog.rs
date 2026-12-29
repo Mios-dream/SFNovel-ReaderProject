@@ -297,6 +297,8 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
                     volume: chapter.volume,
                     is_vip: chapter.is_vip,
                     is_unlocked: chapter.is_unlocked,
+                    need_fire_money: chapter.need_fire_money,
+                    origin_need_fire_money: chapter.origin_need_fire_money,
                     downloaded: false,
                 })
                 .collect(),
@@ -373,6 +375,8 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
                     title: chapter.title,
                     is_vip: chapter.is_vip,
                     is_unlocked: chapter.is_unlocked,
+                    need_fire_money: chapter.need_fire_money,
+                    origin_need_fire_money: chapter.origin_need_fire_money,
                     downloaded: false,
                     cover: chapter.cover,
                 })
@@ -481,5 +485,43 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
             _ => return Err(AppError::invalid_input("不支持的收藏类型")),
         }
         self.remote.remove_favorite(kind, novel_id, media_id).await
+    }
+
+    /// 购买小说、有声专辑或漫画章节。
+    pub(crate) async fn order_chapters(
+        &self,
+        kind: &str,
+        novel_id: i64,
+        media_id: Option<i64>,
+        title_hint: Option<String>,
+        chapter_ids: Vec<i64>,
+    ) -> AppResult<()> {
+        match kind {
+            "novel" => validate_novel_id(novel_id)?,
+            "comic" => validate_comic_id(novel_id)?,
+            "audio" => {
+                validate_novel_id(novel_id)?;
+                if let Some(album_id) = media_id {
+                    validate_album_id(album_id)?;
+                }
+            }
+            _ => return Err(AppError::invalid_input("不支持的购买类型")),
+        }
+        let mut unique_ids = Vec::with_capacity(chapter_ids.len());
+        let mut seen = std::collections::HashSet::with_capacity(chapter_ids.len());
+        for chapter_id in chapter_ids {
+            if chapter_id <= 0 {
+                return Err(AppError::invalid_input("章节编号无效"));
+            }
+            if seen.insert(chapter_id) {
+                unique_ids.push(chapter_id);
+            }
+        }
+        if unique_ids.is_empty() {
+            return Err(AppError::invalid_input("请至少选择一个待购买章节"));
+        }
+        self.remote
+            .order_chapters(kind, novel_id, media_id, title_hint.as_deref(), &unique_ids)
+            .await
     }
 }

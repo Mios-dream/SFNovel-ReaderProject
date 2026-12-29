@@ -72,10 +72,10 @@ const props = withDefaults(
     open: boolean;
     /**
      * 面板落点。只表达位置差异，样式与动画仍由组件统一提供：
-     * `sheet` 桌面居中、窄屏贴底；`start` 左侧抽屉；`end` 右侧抽屉（窄屏贴底）；
-     * `bottom` 贴底抽屉。
+     * `sheet` 桌面居中、窄屏贴底；`page` 桌面居中、窄屏占满视口作为独立页面；
+     * `start` 左侧抽屉；`end` 右侧抽屉（窄屏贴底）；`bottom` 贴底抽屉。
      */
-    align?: "center" | "sheet" | "start" | "end" | "bottom";
+    align?: "center" | "sheet" | "page" | "start" | "end" | "bottom";
     /** 透传到 Teleport 根节点的主题作用域，让内部组件共享暗色 Token。 */
     theme?: "dark";
   }>(),
@@ -260,6 +260,16 @@ onBeforeUnmount(detach);
     padding: 0;
   }
 }
+/* 章节下载这类长列表在手机端切为独立全屏页。 */
+@media (max-width: 760px) {
+  .modal-shell.modal-shell--page {
+    align-items: stretch;
+    justify-content: stretch;
+    padding: 0;
+    background: transparent;
+    backdrop-filter: none;
+  }
+}
 /* 右侧面板在窄屏没有侧边空间，改成贴底部。 */
 @media (max-width: 900px) {
   .modal-shell--end {
@@ -346,6 +356,26 @@ onBeforeUnmount(detach);
   .modal-shell.modal-shell--end.modal-shell-leave-active :deep(> .glass) {
     --modal-out-opacity: 0;
     --modal-out-transform: none;
+  }
+}
+@media (max-width: 760px) {
+  .modal-shell--page.modal-shell-enter-active,
+  .modal-shell--page.modal-shell-leave-active {
+    animation: none;
+  }
+  .modal-shell.modal-shell--page.modal-shell-enter-active :deep(> *),
+  .modal-shell.modal-shell--page.modal-shell-enter-active :deep(> .glass) {
+    --modal-in-opacity: 1;
+    --modal-in-transform: translateX(100%);
+    animation-duration: 250ms;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .modal-shell.modal-shell--page.modal-shell-leave-active :deep(> *),
+  .modal-shell.modal-shell--page.modal-shell-leave-active :deep(> .glass) {
+    --modal-out-opacity: 1;
+    --modal-out-transform: translateX(100%);
+    animation-duration: 200ms;
+    animation-timing-function: cubic-bezier(0.4, 0, 1, 1);
   }
 }
 @media (max-width: 600px) {

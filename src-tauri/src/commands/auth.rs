@@ -313,12 +313,18 @@ pub(crate) async fn verify_authenticated_request(app: tauri::AppHandle) -> AppRe
 ///
 /// # 参数
 /// - `app`：Tauri 应用句柄。
+/// - `force`：为 `true` 时跳过本地缓存，直接从上游刷新余额。
 ///
 /// # 错误
 /// 未登录或上游资料接口失败时返回错误消息。
-pub(crate) async fn get_account_profile(app: tauri::AppHandle) -> AppResult<UserProfile> {
+pub(crate) async fn get_account_profile(
+    app: tauri::AppHandle,
+    force: Option<bool>,
+) -> AppResult<UserProfile> {
     let remote = super::remote(&app).await?;
     let gateway = NativeAuthGateway::new(app.clone());
     let state = app.state::<AuthSessionState>();
-    AuthService::new(&remote, &gateway, &state).profile().await
+    AuthService::new(&remote, &gateway, &state)
+        .profile(force.unwrap_or(false))
+        .await
 }

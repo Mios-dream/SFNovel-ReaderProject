@@ -388,6 +388,31 @@ impl RemoteGateway for SfSource {
             .map_err(AppError::from)
     }
 
+    async fn order_chapters(
+        &self,
+        kind: &str,
+        novel_id: i64,
+        media_id: Option<i64>,
+        title_hint: Option<&str>,
+        chapter_ids: &[i64],
+    ) -> AppResult<()> {
+        let client = self.require_app("购买章节")?;
+        let target_id = match kind {
+            "audio" => match media_id {
+                Some(album_id) => album_id,
+                None => client
+                    .find_audio_album_id(novel_id, title_hint)
+                    .await
+                    .map_err(AppError::from)?,
+            },
+            _ => novel_id,
+        };
+        client
+            .order_chapters(kind, target_id, chapter_ids)
+            .await
+            .map_err(AppError::from)
+    }
+
     async fn account_profile(&self) -> AppResult<UserProfile> {
         if self.has_app_session() {
             return match self.app_client.get_user_profile().await {
