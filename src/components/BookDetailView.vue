@@ -2,6 +2,8 @@
 import {
   computed,
   nextTick,
+  onBeforeUnmount,
+  onMounted,
   ref,
   watch,
   type ComponentPublicInstance,
@@ -106,6 +108,22 @@ const mobileSwitchMediaTypes = computed(() =>
   mediaTypes.filter((media) => media !== selectedMedia.value),
 );
 const directoryOpen = ref(false);
+const compactViewport = ref(
+  typeof window !== "undefined" &&
+    window.matchMedia("(max-width: 900px)").matches,
+);
+let compactViewportQuery: MediaQueryList | undefined;
+function syncCompactViewport() {
+  compactViewport.value = compactViewportQuery?.matches ?? false;
+}
+onMounted(() => {
+  compactViewportQuery = window.matchMedia("(max-width: 900px)");
+  syncCompactViewport();
+  compactViewportQuery.addEventListener("change", syncCompactViewport);
+});
+onBeforeUnmount(() => {
+  compactViewportQuery?.removeEventListener("change", syncCompactViewport);
+});
 const directoryElement = ref<HTMLElement>();
 const directoryLoading = computed(() => online.directoryLoading.value);
 const directoryError = computed(() => online.directoryError.value);
@@ -447,7 +465,12 @@ function groupChaptersByVolume(chapters: Chapter[]) {
       />
       <div class="hero-shade" />
       <header class="detail-navigation">
-        <BackButton variant="hero" title="返回上一页" @click="goBack" />
+        <BackButton
+          :variant="compactViewport ? 'overlay' : 'surface'"
+          :icon-only="compactViewport"
+          title="返回上一页"
+          @click="goBack"
+        />
         <span class="local-label"><LibraryBig :size="14" />{{ props.badgeLabel }}</span>
       </header>
       <div class="hero-copy">
@@ -1010,7 +1033,11 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   </section>
   <main v-else class="detail-page detail-state">
     <header class="detail-navigation">
-      <BackButton variant="hero" title="返回上一页" @click="goBack" />
+      <BackButton
+        :icon-only="compactViewport"
+        title="返回上一页"
+        @click="goBack"
+      />
     </header>
     <div class="detail-loading">
       {{ props.loadingText || "未找到作品" }}
@@ -1024,7 +1051,7 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   min-height: 100%;
   overflow-y: auto;
   padding-bottom: 34px;
-  color: #483f39;
+  color: var(--gray-12);
   background: var(--background-color);
   scrollbar-width: none;
 }
@@ -1073,7 +1100,7 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   display: grid;
   min-height: 0;
   flex: 1;
-  color: #a27a6f;
+  color: var(--gray-11);
   place-items: center;
 }
 .desktop-content-tabs {
@@ -1084,17 +1111,17 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border: 1px solid #eaded2;
+  border: 1px solid var(--gray-5);
   border-radius: 9px;
-  color: #806b60;
-  background: #fffaf5;
+  color: var(--gray-11);
+  background: var(--gray-2);
   font: inherit;
   font-size: 12px;
 }
 .desktop-action:hover {
-  border-color: #e47552;
-  color: #c35e40;
-  background: #fff2e9;
+  border-color: var(--brand-7);
+  color: var(--brand-11);
+  background: var(--brand-2);
 }
 .desktop-action {
   min-height: 43px;
@@ -1124,14 +1151,14 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   gap: 2px;
   padding: 4px 0 4px 8px;
   border: 0;
-  color: #9c7464;
+  color: var(--gray-11);
   background: transparent;
   font: inherit;
   font-size: 13px;
   transition: color 160ms ease;
 }
 .all-comments:hover {
-  color: #b55437;
+  color: var(--brand-11);
 }
 .discussion-preview {
   display: grid;
@@ -1145,22 +1172,22 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border-top: 1px solid #eee5d9;
-  color: #a17d70;
+  border-top: 1px solid var(--gray-4);
+  color: var(--gray-11);
   font-size: 13px;
 }
 .discussion-state.error {
   flex-direction: column;
-  color: #ad6654;
+  color: var(--danger-11);
   text-align: center;
 }
 .discussion-state button {
   min-height: 32px;
   padding: 0 12px;
-  border: 1px solid #e7c6b5;
+  border: 1px solid var(--gray-6);
   border-radius: 8px;
-  color: #a75b40;
-  background: rgba(255, 250, 246, 0.78);
+  color: var(--gray-11);
+  background: var(--gray-1);
   font: inherit;
   font-size: 12px;
 }
@@ -1182,24 +1209,24 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   justify-content: space-between;
   gap: 12px;
   padding: 0 20px 14px;
-  border-bottom: 1px solid #eee5d9;
+  border-bottom: 1px solid var(--gray-4);
 }
 .remote-panel-heading small {
-  color: #b59885;
+  color: var(--gray-11);
   font: 10px monospace;
   letter-spacing: 0.08em;
 }
 .remote-panel-heading h3 {
   margin: 4px 0 0;
-  color: #4c4037;
+  color: var(--gray-12);
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 20px;
 }
 .remote-panel-heading > span {
   padding: 5px 8px;
   border-radius: 5px;
-  color: #b8664e;
-  background: #fff0e7;
+  color: var(--brand-11);
+  background: var(--brand-3);
   font-size: 11px;
 }
 .latest-badge {
@@ -1221,8 +1248,8 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   margin-bottom: 8px;
   padding: 0;
   overflow: hidden;
-  color: #9b7b6c;
-  border-bottom: 1px solid #eee5d9;
+  color: var(--gray-11);
+  border-bottom: 1px solid var(--gray-4);
   font-size: 12px;
   font-weight: 600;
   line-height: 40px;
@@ -1249,10 +1276,10 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   align-items: center;
   gap: 6px;
   padding: 5px 8px;
-  border: 1px solid #f0e6dd;
+  border: 1px solid var(--gray-4);
   border-radius: 7px;
-  color: #6d5c52;
-  background: rgba(255, 253, 248, 0.58);
+  color: var(--gray-12);
+  background: color-mix(in srgb, var(--gray-1) 62%, transparent);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -1260,9 +1287,9 @@ function groupChaptersByVolume(chapters: Chapter[]) {
 }
 .remote-chapter-row:hover,
 .remote-chapter-row:focus-visible {
-  border-color: #e9b797;
-  color: #b95438;
-  background: #fff3e9;
+  border-color: var(--brand-6);
+  color: var(--brand-11);
+  background: var(--brand-2);
   outline: none;
 }
 .remote-chapter-row strong {
@@ -1282,18 +1309,18 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   gap: 3px;
   padding: 0 5px;
   border-radius: 4px;
-  color: #887d70;
-  background: #f2eee7;
+  color: var(--gray-11);
+  background: var(--gray-3);
   font-size: 12px;
   white-space: nowrap;
 }
 .chapter-badge.vip {
-  color: #a45b3f;
-  background: #fbe2d4;
+  color: var(--brand-11);
+  background: var(--brand-4);
 }
 .chapter-badge.vip.unlocked {
-  color: #4f8068;
-  background: #e7f1ea;
+  color: var(--success-11);
+  background: var(--success-3);
 }
 .remote-directory-empty {
   display: flex;
@@ -1301,12 +1328,12 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: #aa988b;
+  color: var(--gray-11);
   font-size: 12px;
 }
 .remote-directory-empty.error {
   flex-direction: column;
-  color: #b96e5b;
+  color: var(--danger-11);
 }
 .directory-error-actions {
   display: flex;
@@ -1317,16 +1344,17 @@ function groupChaptersByVolume(chapters: Chapter[]) {
 .directory-error-actions button {
   min-height: 30px;
   padding: 0 11px;
-  border: 1px solid #e8c9bc;
+  border: 1px solid var(--gray-6);
   border-radius: 7px;
-  color: #a95843;
-  background: #fff7f2;
+  color: var(--gray-11);
+  background: var(--gray-1);
   font: inherit;
   font-size: 11px;
 }
 .directory-error-actions button:hover {
-  border-color: #d98568;
-  background: #fff0e9;
+  border-color: var(--brand-7);
+  color: var(--brand-11);
+  background: var(--brand-2);
 }
 .mobile-latest-chapter {
   display: none;
@@ -1340,8 +1368,8 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   gap: 8px;
   padding: 0 20px;
   border: none;
-  border-top: 1px solid #f0ebdf;
-  color: #504a41;
+  border-top: 1px solid var(--gray-4);
+  color: var(--gray-12);
   background: transparent;
   font: inherit;
   text-align: left;
@@ -1349,8 +1377,8 @@ function groupChaptersByVolume(chapters: Chapter[]) {
 }
 .remote-drawer-row:hover,
 .remote-drawer-row:focus-visible {
-  color: #b95438;
-  background: #fff4ea;
+  color: var(--brand-11);
+  background: var(--brand-2);
   outline: none;
 }
 .remote-drawer-row strong {
@@ -1365,11 +1393,11 @@ function groupChaptersByVolume(chapters: Chapter[]) {
 .remote-drawer-row > svg {
   flex: 0 0 auto;
   margin-left: auto;
-  color: #a99f90;
+  color: var(--gray-6);
 }
 .remote-drawer-index {
   flex: 0 0 38px;
-  color: #ad9f8d;
+  color: var(--gray-11);
   font: 11px monospace;
 }
 /* 漫画行：抽屉 66px、桌面格 54px，都要放下 44px 高的封面缩略图。 */
@@ -1393,7 +1421,7 @@ svg.remote-comic-cover {
   /* 占位图标留在行首；`.remote-drawer-row > svg` 会把它推到行尾。 */
   flex: 0 0 auto;
   margin-left: 0;
-  color: #b3a08f;
+  color: var(--gray-11);
 }
 @media (min-width: 901px) {
   .detail-page {
@@ -1401,15 +1429,15 @@ svg.remote-comic-cover {
   }
   .book-discussion {
     padding: 20px 22px 12px;
-    border: 1px solid rgba(255, 255, 255, 0.8);
+    border: 1px solid var(--glass-border);
     border-radius: 17px;
     background: rgba(255, 255, 255, 0.55);
-    box-shadow: 0 15px 38px rgba(137, 76, 55, 0.12);
+    box-shadow: 0 15px 38px rgba(var(--glass-ink), 0.12);
     backdrop-filter: blur(19px);
   }
   .book-hero {
     min-height: 76px;
-    color: #5a4941;
+    color: var(--gray-12);
     background: transparent;
   }
   .hero-art,
@@ -1424,10 +1452,10 @@ svg.remote-comic-cover {
   }
   .local-label {
     padding: 7px 10px;
-    border: 1px solid #eaded2;
+    border: 1px solid var(--gray-5);
     border-radius: 10px;
-    color: #9a7a6c;
-    background: #fffdf8;
+    color: var(--gray-11);
+    background: var(--gray-1);
     font-size: 11px;
   }
   .desktop-book-workbench {
@@ -1453,7 +1481,7 @@ svg.remote-comic-cover {
     gap: 12px;
     padding: 14px 17px;
     border-radius: 16px;
-    color: #4b3e35;
+    color: var(--gray-12);
     text-align: left;
   }
   .desktop-content-tab > svg:first-child {
@@ -1462,8 +1490,8 @@ svg.remote-comic-cover {
     flex: 0 0 auto;
     padding: 12px;
     border-radius: 50%;
-    color: #c56246;
-    background: #f3dfd1;
+    color: var(--brand-10);
+    background: var(--brand-4);
   }
   .desktop-content-tab > span {
     display: flex;
@@ -1477,7 +1505,7 @@ svg.remote-comic-cover {
   }
   .desktop-content-tab small {
     overflow: hidden;
-    color: #9b8b7e;
+    color: var(--gray-11);
     font-size: 10px;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1485,12 +1513,12 @@ svg.remote-comic-cover {
   .desktop-content-tab > svg:last-child {
     flex: 0 0 auto;
     margin-left: auto;
-    color: #a89786;
+    color: var(--gray-6);
   }
   .desktop-content-tab:hover:not(:disabled),
   .desktop-content-tab.active {
-    border-color: #e3a078;
-    color: #bd6548;
+    border-color: var(--brand-7);
+    color: var(--brand-11);
   }
   .desktop-content-tab:disabled {
     cursor: not-allowed;
@@ -1509,8 +1537,8 @@ svg.remote-comic-cover {
     justify-content: center;
     overflow: hidden;
     border-radius: 12px;
-    color: #a46a54;
-    background: #f3dfd1;
+    color: var(--brand-11);
+    background: var(--brand-4);
   }
   .desktop-cover img {
     width: 100%;
@@ -1547,13 +1575,13 @@ svg.remote-comic-cover {
   }
   .desktop-book-copy h2 {
     margin: 0;
-    color: #453a34;
+    color: var(--gray-12);
     font-size: clamp(28px, 3.3vw, 42px);
     line-height: 1.18;
   }
   .desktop-author {
     margin: 9px 0 0;
-    color: #a37b6d;
+    color: var(--gray-11);
     font-size: 13px;
   }
   .desktop-tags,
@@ -1569,8 +1597,8 @@ svg.remote-comic-cover {
   .mobile-book-tags span {
     padding: 5px 8px;
     border-radius: 4px;
-    color: #8e7669;
-    background: #f7ede4;
+    color: var(--gray-11);
+    background: var(--gray-3);
     font-size: 10px;
   }
   .desktop-tags .status-tag,
@@ -1589,7 +1617,7 @@ svg.remote-comic-cover {
     margin: 11px 0 0;
     padding: 0;
     border: 0;
-    color: #766960;
+    color: var(--gray-11);
     background: transparent;
     font: inherit;
     font-size: 13px;
@@ -1603,7 +1631,7 @@ svg.remote-comic-cover {
     white-space: pre-line;
   }
   .desktop-description-preview:hover:not(:disabled) {
-    color: #bd6548;
+    color: var(--brand-11);
   }
   .desktop-primary-actions {
     display: flex;
@@ -1670,7 +1698,7 @@ svg.remote-comic-cover {
     align-items: center;
     gap: 5px;
     margin-top: 14px;
-    color: #907365;
+    color: var(--gray-11);
     font-size: 12px;
   }
   .desktop-book-facts {
@@ -1744,14 +1772,14 @@ svg.remote-comic-cover {
     padding: 0 8px;
   }
   .desktop-key-metrics div + div {
-    border-left: 1px solid #eadfd1;
+    border-left: 1px solid var(--gray-5);
   }
   .desktop-key-metrics svg {
-    color: #d87958;
+    color: var(--brand-10);
   }
   .desktop-key-metrics strong {
     overflow: hidden;
-    color: #55483f;
+    color: var(--gray-12);
     font-family: KaTongFont, "Microsoft YaHei", sans-serif;
     font-size: 18px;
     line-height: 1.1;
@@ -1759,14 +1787,14 @@ svg.remote-comic-cover {
     white-space: nowrap;
   }
   .desktop-key-metrics span {
-    color: #a09083;
+    color: var(--gray-11);
     font-size: 10px;
   }
   .desktop-fact-table {
     display: flex;
     flex: 1 1 auto;
     margin-top: 2px;
-    border-top: 1px solid #eadfd1;
+    border-top: 1px solid var(--gray-5);
     flex-direction: column;
   }
   .desktop-fact-table > div {
@@ -1777,20 +1805,20 @@ svg.remote-comic-cover {
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    border-bottom: 1px solid #eadfd1;
+    border-bottom: 1px solid var(--gray-5);
   }
   .desktop-fact-table > div:last-child {
     border-bottom: 0;
   }
   .desktop-fact-table span {
     flex: 0 0 auto;
-    color: #a09083;
+    color: var(--gray-11);
     font-size: 11px;
   }
   .desktop-fact-table strong {
     min-width: 0;
     overflow: hidden;
-    color: #6f5a4e;
+    color: var(--gray-12);
     font-family: KaTongFont, "Microsoft YaHei", sans-serif;
     font-size: 13px;
     line-height: 1.2;
@@ -2025,7 +2053,7 @@ svg.remote-comic-cover {
   .summary-row {
     display: flex;
     padding-bottom: 22px;
-    border-bottom: 1px solid #e8e2d3;
+    border-bottom: 1px solid var(--gray-4);
   }
   .summary-row div {
     display: flex;
@@ -2036,12 +2064,12 @@ svg.remote-comic-cover {
     padding: 0 9px;
   }
   .summary-row div + div {
-    border-left: 1px solid #e8e2d3;
+    border-left: 1px solid var(--gray-4);
   }
   .summary-row strong {
     min-width: 0;
     overflow: hidden;
-    color: #39342e;
+    color: var(--gray-12);
     font-family: KaTongFont, "Microsoft YaHei", sans-serif;
     font-size: clamp(22px, 7vw, 29px);
     line-height: 1;
@@ -2049,10 +2077,10 @@ svg.remote-comic-cover {
     white-space: nowrap;
   }
   .summary-row svg {
-    color: #d87958;
+    color: var(--brand-10);
   }
   .summary-row span {
-    color: #938c80;
+    color: var(--gray-11);
     font-size: 10px;
     white-space: nowrap;
   }
@@ -2091,8 +2119,8 @@ svg.remote-comic-cover {
   }
   .book-intro {
     padding: 20px 0 19px;
-    border-top: 1px solid #e8e2d3;
-    border-bottom: 1px solid #e8e2d3;
+    border-top: 1px solid var(--gray-4);
+    border-bottom: 1px solid var(--gray-4);
   }
   .mobile-book-tags + .book-intro {
     margin-top: 19px;
@@ -2110,14 +2138,14 @@ svg.remote-comic-cover {
   }
   .section-title h3 {
     margin: 0;
-    color: #433c35;
+    color: var(--gray-12);
     font-size: 19px;
   }
   .book-intro p {
     display: -webkit-box;
     overflow: hidden;
     margin: 12px 0 0;
-    color: #716b61;
+    color: var(--gray-11);
     font-size: 14px;
     line-height: 1.82;
     white-space: pre-line;
@@ -2130,7 +2158,7 @@ svg.remote-comic-cover {
   .expand-description {
     padding: 7px 0 0;
     border: 0;
-    color: #c46648;
+    color: var(--brand-10);
     background: transparent;
     font: inherit;
     font-size: 12px;
@@ -2295,10 +2323,10 @@ svg.remote-comic-cover {
   max-height: min(72dvh, 620px);
   overflow-y: auto;
   padding: 26px 30px 30px;
-  border: 1px solid #eaded1;
+  border: 1px solid var(--gray-5);
   border-radius: 20px;
-  background: #fffdf8;
-  box-shadow: 0 22px 55px rgba(56, 43, 34, 0.22);
+  background: var(--gray-1);
+  box-shadow: 0 22px 55px rgba(var(--glass-ink), 0.22);
 }
 .description-modal header {
   display: flex;
@@ -2306,28 +2334,28 @@ svg.remote-comic-cover {
   justify-content: space-between;
   gap: 16px;
   padding-bottom: 15px;
-  border-bottom: 1px solid #eee5d9;
+  border-bottom: 1px solid var(--gray-4);
 }
 .description-modal header small {
-  color: #b59885;
+  color: var(--gray-11);
   font: 10px monospace;
   letter-spacing: 0.08em;
 }
 .description-modal h3 {
   margin: 4px 0 0;
-  color: #4c4037;
+  color: var(--gray-12);
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 22px;
 }
 .description-modal p {
   margin: 20px 0 0;
-  color: #655a52;
+  color: var(--gray-11);
   font-size: 14px;
   line-height: 2;
   white-space: pre-line;
 }
 .remote-volume-gap {
-  background: #f7f3ea;
+  background: var(--gray-3);
 }
 @media (prefers-reduced-motion: reduce) {
   .desktop-favorite,
@@ -2336,8 +2364,8 @@ svg.remote-comic-cover {
   }
 }
 .chapter-badge.downloaded {
-  color: #4f8068;
-  background: #e7f1ea;
+  color: var(--success-11);
+  background: var(--success-3);
 }
 .desktop-start-reading:disabled,
 .desktop-action:disabled {

@@ -41,10 +41,15 @@ function setBody(element: Element | ComponentPublicInstance | null) {
 </script>
 
 <template>
-  <ModalShell :open="open" :align="align" @close="emit('close')">
+  <ModalShell
+    :open="open"
+    :align="align"
+    :theme="dark ? 'dark' : undefined"
+    @close="emit('close')"
+  >
     <section
       class="drawer"
-      :class="[`drawer--${align}`, `drawer--${size}`, { 'drawer--dark': dark }]"
+      :class="[`drawer--${align}`, `drawer--${size}`]"
       role="dialog"
       aria-modal="true"
       :aria-labelledby="titleId"
@@ -83,10 +88,10 @@ function setBody(element: Element | ComponentPublicInstance | null) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid #ece1d2;
-  background: #fffdf8;
-  color: #483f39;
-  box-shadow: 0 20px 48px rgba(46, 40, 33, 0.22);
+  border: 1px solid var(--gray-5);
+  background: var(--gray-1);
+  color: var(--gray-12);
+  box-shadow: 0 20px 48px rgba(var(--glass-ink), 0.24);
 }
 
 /* 侧边抽屉贴边满高，圆角只留在朝向页面的一侧。 */
@@ -126,7 +131,7 @@ function setBody(element: Element | ComponentPublicInstance | null) {
   flex: 0 0 auto;
   margin: 8px auto 0;
   border-radius: 2px;
-  background: #ddd0c0;
+  background: var(--gray-6);
 }
 /* 右侧抽屉只有变成贴底时才有抓手。 */
 .drawer--end .drawer-handle {
@@ -141,7 +146,7 @@ function setBody(element: Element | ComponentPublicInstance | null) {
   justify-content: space-between;
   gap: 12px;
   padding: 0 14px 0 20px;
-  border-bottom: 1px solid #efe7da;
+  border-bottom: 1px solid var(--gray-4);
 }
 /* 侧边抽屉顶到屏幕上沿，给状态栏留出安全区。 */
 .drawer--start .drawer-header,
@@ -155,7 +160,7 @@ function setBody(element: Element | ComponentPublicInstance | null) {
 .drawer-title small {
   display: block;
   overflow: hidden;
-  color: #b59885;
+  color: var(--gray-11);
   font-size: 12px;
   line-height: 1.4;
   text-overflow: ellipsis;
@@ -164,7 +169,7 @@ function setBody(element: Element | ComponentPublicInstance | null) {
 .drawer-title h2 {
   margin: 2px 0 0;
   overflow: hidden;
-  color: #443e36;
+  color: var(--gray-12);
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 18px;
   line-height: 1.3;
@@ -187,64 +192,17 @@ function setBody(element: Element | ComponentPublicInstance | null) {
   padding-bottom: env(safe-area-inset-bottom);
 }
 
-.drawer--dark {
-  --directory-group-color: #b5b3ad;
-  border-color: #3b3a37;
-  background: #191918;
-  color: #d5d3cc;
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55);
-}
-.drawer--dark .drawer-handle {
-  background: #494844;
-}
-.drawer--dark .drawer-header {
-  border-bottom-color: #2a2a28;
-}
-.drawer--dark .drawer-title small {
-  color: #b5b3ad;
-}
-.drawer--dark .drawer-title h2 {
-  color: #eeeeec;
-}
-.drawer--dark .drawer-close {
-  color: #b5b3ad;
-  background: #2a2a28;
-}
-.drawer--dark .drawer-close:hover {
-  color: #fff;
-  background: var(--theme-color);
-}
-.drawer--dark :deep(.drawer-state) {
-  color: #b5b3ad;
-}
-.drawer--dark :deep(.drawer-state.error) {
-  color: #f08a71;
-}
-.drawer--dark :deep(.drawer-state button) {
-  border-color: rgba(235, 159, 115, 0.45);
-  color: #eb9f73;
-  background: #222221;
-}
-.drawer--dark :deep(.drawer-state button:hover) {
-  color: #191918;
-  background: #eb9f73;
-}
-
 @media (max-width: 900px) {
   .drawer--end,
   .drawer--end.drawer--detail {
     width: 100%;
     height: auto;
     max-height: min(82dvh, 720px);
-    border: 1px solid #ece1d2;
+    border: 1px solid var(--gray-5);
     border-right: 0;
     border-bottom: 0;
     border-left: 0;
     border-radius: 24px 24px 0 0;
-  }
-  .drawer--end.drawer--dark,
-  .drawer--end.drawer--detail.drawer--dark {
-    border-color: #3b3a37;
   }
   .drawer--end .drawer-handle {
     display: block;

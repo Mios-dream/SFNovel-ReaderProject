@@ -659,7 +659,7 @@ onBeforeUnmount(() => {
 .discover-page {
   min-width: 0;
   height: 100%;
-  padding: 0 42px 34px 18px;
+  padding: 0 18px 34px;
   overflow-y: auto;
   scrollbar-gutter: stable;
 }

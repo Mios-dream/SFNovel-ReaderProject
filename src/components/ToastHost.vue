@@ -61,8 +61,8 @@ const icons = {
 }
 
 .toast {
-  --toast-accent: var(--theme-color-dark);
-  --toast-icon-background: #fff0e7;
+  --toast-accent: var(--brand-10);
+  --toast-icon-background: var(--brand-3);
   position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -71,11 +71,11 @@ const icons = {
   min-width: 0;
   overflow: hidden;
   padding: 12px 11px 12px 14px;
-  border: 1px solid rgba(226, 148, 100, 0.2);
+  border: 1px solid color-mix(in srgb, var(--brand-9) 22%, transparent);
   border-radius: 16px;
-  color: var(--ink);
-  background: rgba(255, 251, 247, 0.94);
-  box-shadow: 0 14px 34px rgba(101, 65, 57, 0.19);
+  color: var(--gray-12);
+  background: rgba(var(--glass-tint), 0.94);
+  box-shadow: 0 14px 34px rgba(var(--glass-ink), 0.19);
   backdrop-filter: blur(18px);
   pointer-events: auto;
 }
@@ -89,8 +89,8 @@ const icons = {
 }
 
 .toast--success {
-  --toast-accent: #41956a;
-  --toast-icon-background: #e8f7ed;
+  --toast-accent: var(--success-11);
+  --toast-icon-background: var(--success-3);
 }
 
 .toast--warning {
@@ -99,8 +99,8 @@ const icons = {
 }
 
 .toast--error {
-  --toast-accent: #cf5b4f;
-  --toast-icon-background: #ffebe7;
+  --toast-accent: var(--danger-11);
+  --toast-icon-background: var(--danger-3);
 }
 
 .toast-icon {
@@ -120,7 +120,7 @@ const icons = {
   max-height: 4.35em;
   margin: 0;
   overflow: hidden;
-  color: #5b4740;
+  color: var(--gray-12);
   font-size: 13px;
   line-height: 1.45;
   overflow-wrap: anywhere;
@@ -136,7 +136,7 @@ const icons = {
   padding: 0;
   border: 0;
   border-radius: 9px;
-  color: #a88d83;
+  color: var(--gray-11);
   background: transparent;
 }
 

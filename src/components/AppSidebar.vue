@@ -113,7 +113,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 1px 8px 33px;
+  padding: 0 4px 28px;
   color: var(--theme-color-dark);
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 21px;
@@ -170,8 +170,8 @@ nav button.active {
 }
 .mini-card {
   display: flex;
-  gap: 9px;
-  padding: 11px;
+  gap: 12px;
+  padding: 11px 12px;
   border: 1px solid #f5d8c8;
   border-radius: 13px;
   color: #8b665d;
@@ -189,8 +189,8 @@ nav button.active {
 }
 .account-button {
   width: 100%;
-  margin-top: 15px;
-  padding: 8px 4px;
+  margin-top: 10px;
+  padding: 10px 12px;
 }
 .account-button span {
   flex: 1;
@@ -244,7 +244,7 @@ nav button.active {
     height: auto;
     min-height: auto;
     margin-bottom: 0;
-    padding: 6px 2px;
+    padding: 6px 0;
     border: 0;
     border-radius: 0;
     background: transparent;
@@ -303,7 +303,7 @@ nav button.active {
   .sidebar-bottom {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     margin: 0 0 0 auto;
   }
   .settings-button {

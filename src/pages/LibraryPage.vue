@@ -189,7 +189,7 @@ async function openDiscover() {
 .library-page {
   min-width: 0;
   height: 100%;
-  padding: 0px 42px 28px 18px;
+  padding: 0 18px 28px;
   overflow-y: auto;
   background-color: var(--background-color);
   scrollbar-gutter: stable;
@@ -226,23 +226,30 @@ async function openDiscover() {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 32px;
-  padding: 0 11px;
-  border: 1px solid #efd3c5;
-  border-radius: 8px;
-  color: #94675c;
-  background: rgba(255, 250, 247, 0.72);
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--brand-6) 50%, var(--gray-4));
+  border-radius: 10px;
+  color: color-mix(in srgb, var(--brand-11) 45%, var(--gray-11));
+  background: rgba(var(--glass-tint), 0.78);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
-  transition: 0.2s;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+.open-download-button:hover:not(:disabled) {
+  border-color: var(--brand-9);
+  color: var(--on-brand);
+  background: var(--brand-9);
 }
 .manage-button:hover:not(:disabled),
-.manage-button.active,
-.open-download-button:hover:not(:disabled) {
-  border-color: #b85f51;
+.manage-button.active {
+  border-color: var(--danger-9);
   color: #fff;
-  background: #b85f51;
+  background: var(--danger-9);
 }
 .manage-button:disabled,
 .open-download-button:disabled {
@@ -333,7 +340,7 @@ async function openDiscover() {
   border-radius: 15px;
 }
 .library-grid.managing .library-card {
-  border-color: rgba(184, 95, 81, 0.42);
+  border-color: color-mix(in srgb, var(--danger-9) 42%, transparent);
 }
 .clickable-card {
   cursor: pointer;
@@ -409,28 +416,30 @@ async function openDiscover() {
 }
 .format-icons .format-comic {
   border-color: #d9c5df;
-  color: #8b6a9b;
-  background: #faf4fc;
+  color: #735383;
+  background: #f4eef8;
 }
 .delete-badge {
   position: absolute;
-  top: 7px;
-  right: 7px;
+  top: 10px;
+  right: 10px;
   z-index: 3;
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 4px 6px;
+  height: 26px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   color: #fff;
-  background: #b85f51;
-  box-shadow: 0 4px 9px rgba(137, 76, 55, 0.18);
-  font-size: 10px;
+  background: var(--danger-9);
+  box-shadow: 0 4px 9px rgba(var(--glass-ink), 0.18);
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1;
 }
 .delete-badge:hover {
-  background: #8d3127;
+  background: var(--danger-10);
 }
 .empty-state {
   display: grid;
@@ -538,8 +547,15 @@ async function openDiscover() {
     background: #fdf1f0;
   }
   .format-icons .format-comic {
-    color: #8b6a9b;
-    background: #faf4fc;
+    color: #735383;
+    background: #f4eef8;
+  }
+  .delete-badge {
+    top: 7px;
+    right: 7px;
+    height: 28px;
+    padding: 0 7px;
+    border-radius: 8px;
   }
   .library-head {
     align-items: center;
@@ -551,9 +567,10 @@ async function openDiscover() {
   .manage-button,
   .open-download-button {
     justify-content: center;
-    width: 38px;
-    min-height: 38px;
+    width: 40px;
+    min-height: 40px;
     padding: 0;
+    border-radius: 12px;
   }
   .manage-button span,
   .open-download-button span {

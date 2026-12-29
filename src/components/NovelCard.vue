@@ -166,7 +166,7 @@ const emit = defineEmits<{
   color: #a6535c;
 }
 .media-type-comic {
-  color: #8b6a9b;
+  color: #735383;
 }
 .novel-actions {
   display: grid;
@@ -178,18 +178,18 @@ const emit = defineEmits<{
   height: 33px;
   border: 0;
   border-radius: 10px;
-  color: var(--theme-color-dark);
-  background: #ffeadf;
+  color: var(--brand-10);
+  background: var(--brand-4);
   place-items: center;
   transition: 0.2s;
 }
 .download-button.audio {
   color: #a6535c;
-  background: #f8e5e4;
+  background: #fdf1f0;
 }
 .download-button:hover {
-  color: #fff;
-  background: var(--theme-color);
+  color: var(--on-brand);
+  background: var(--brand-9);
   transform: rotate(-7deg);
 }
 .download-button.audio:hover {
@@ -203,11 +203,11 @@ const emit = defineEmits<{
   height: 96px;
   border-radius: 9px;
   color: #a66d59;
-  background: #f3d5c5;
+  background: var(--brand-4);
 }
 .download-button.comic {
   color: #735383;
-  background: #eee5f1;
+  background: #f4eef8;
 }
 .download-button.comic:hover {
   background: #8b6a9b;

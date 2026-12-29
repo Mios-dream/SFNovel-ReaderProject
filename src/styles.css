@@ -20,6 +20,8 @@
   --brand-9: #e29464;
   --brand-10: #c96f48;
   --brand-11: #a9573c;
+  --on-brand: #fff;
+
   /* 中性色：Radix Bronze */
   --gray-1: #fdfcfc;
   --gray-2: #fdf7f5;
@@ -29,29 +31,73 @@
   --gray-6: #dfcdc5;
   --gray-11: #7d5e54;
   --gray-12: #43302b;
-  /* 危险色：Radix Tomato */
-  --danger-3: #feebe7;
-  --danger-9: #e54d2e;
-  --danger-10: #dd4425;
-  --danger-11: #d13415;
+
+  /* 语义色：暖砖红 / Radix Jade */
+  --danger-3: #f9e6e2;
+  --danger-9: #b85f51;
+  --danger-10: #9b4437;
+  --danger-11: #a64c3f;
+  --success-3: #e6f7ed;
+  --success-11: #208368;
+
+  /* 页面底色与玻璃材质基色 */
+  --background-color: #fcede6;
+  --glass-tint: 255, 250, 246;
+  --glass-ink: 137, 76, 55;
+  --glass-border: rgba(255, 255, 255, 0.68);
+
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-xl: 24px;
   --duration-fast: 150ms;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --theme-color: #e29464;
-  --theme-color-light: #f6c3a0;
-  --theme-color-dark: #c96f48;
-  --theme-color-shadow: #f4b996;
-  --ink: #553b37;
-  --muted: #987972;
-  --paper: #fff9f5;
-  --line: #f0d8cc;
-  --background-color: #fcede6;
-  color: var(--ink);
+
+  /* 旧变量别名，统一指向主色阶 */
+  --theme-color: var(--brand-9);
+  --theme-color-light: var(--brand-6);
+  --theme-color-dark: var(--brand-10);
+  --ink: var(--gray-12);
+  --muted: var(--gray-11);
+  --paper: var(--gray-2);
+
+  color: var(--gray-12);
   background: #f4f4f2;
   font-family: SanJiFangYuanFont, "Microsoft YaHei", sans-serif;
   font-synthesis: none;
+}
+
+/* 暗色作用域：Radix Sand Dark + 柔和暖橙高亮 */
+[data-theme="dark"] {
+  --brand-2: rgba(226, 148, 100, 0.12);
+  --brand-3: rgba(226, 148, 100, 0.18);
+  --brand-4: rgba(226, 148, 100, 0.24);
+  --brand-6: rgba(235, 159, 115, 0.45);
+  --brand-7: rgba(235, 159, 115, 0.65);
+  --brand-9: #eb9f73;
+  --brand-10: #e29464;
+  --brand-11: #eb9f73;
+  --on-brand: #191918;
+
+  --gray-1: #191918;
+  --gray-2: #222221;
+  --gray-3: #2a2a28;
+  --gray-4: #31312e;
+  --gray-5: #3b3a37;
+  --gray-6: #494844;
+  --gray-11: #b5b3ad;
+  --gray-12: #eeeeec;
+
+  --danger-3: rgba(240, 138, 113, 0.16);
+  --danger-11: #f08a71;
+  --success-3: rgba(86, 186, 159, 0.16);
+  --success-11: #56ba9f;
+
+  --background-color: #191918;
+  --glass-tint: 34, 34, 33;
+  --glass-ink: 0, 0, 0;
+  --glass-border: rgba(255, 255, 255, 0.09);
+
+  color: var(--gray-12);
 }
 
 html,
@@ -123,15 +169,13 @@ button {
  *    两者由 `--glass-lift` 承载，悬停时只换这个变量，rim 不会被覆盖掉。
  */
 .glass {
-  /* 暖白基色与暖棕投影色，和 --paper / --ink 同一套色相。 */
-  --glass-tint: 255, 250, 246;
-  --glass-ink: 137, 76, 55;
   --glass-lift:
-    0 14px 32px -14px rgba(137, 76, 55, 0.26), 0 1px 2px rgba(137, 76, 55, 0.05);
+    0 14px 32px -14px rgba(var(--glass-ink), 0.26),
+    0 1px 2px rgba(var(--glass-ink), 0.05);
   background: rgba(var(--glass-tint), 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.52);
+  border: 1px solid var(--glass-border);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 1px 0 var(--glass-border),
     0 0 0 1px rgba(var(--glass-ink), 0.05),
     var(--glass-lift);
   backdrop-filter: blur(16px) saturate(132%) brightness(1.04);
@@ -157,26 +201,26 @@ button {
   justify-content: center;
   gap: 8px;
   padding: 24px 20px;
-  color: #a0998d;
+  color: var(--gray-11);
   font-size: 13px;
   text-align: center;
 }
 .drawer-state.error {
-  color: #a4503a;
+  color: var(--danger-11);
 }
 .drawer-state button {
   padding: 6px 12px;
   border: 1px solid var(--gray-6);
   border-radius: var(--radius-sm);
   color: var(--brand-11);
-  background: var(--gray-1);
+  background: var(--gray-2);
   font-size: 12px;
   transition:
     color var(--duration-fast) var(--ease-out),
     background-color var(--duration-fast) var(--ease-out);
 }
 .drawer-state button:hover {
-  color: #fff;
+  color: var(--on-brand);
   background: var(--brand-9);
 }
 

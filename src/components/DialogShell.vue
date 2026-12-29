@@ -34,24 +34,31 @@ function close() {
       aria-modal="true"
       :aria-labelledby="titleId"
     >
-      <IconButton
-        class="ui-dialog-close"
-        label="关闭"
-        size="sm"
-        :disabled="closeDisabled"
-        @click="close"
-      >
-        <X :size="16" />
-      </IconButton>
       <header class="ui-dialog-header">
-        <span
-          v-if="$slots.icon"
-          class="ui-dialog-icon"
-          :class="{ 'ui-dialog-icon--danger': tone === 'danger' }"
+        <div
+          class="ui-dialog-titlebar"
+          :class="{
+            'ui-dialog-titlebar--stacked': Boolean(description && $slots.icon),
+          }"
         >
-          <slot name="icon" />
-        </span>
-        <h2 :id="titleId">{{ title }}</h2>
+          <span
+            v-if="$slots.icon"
+            class="ui-dialog-icon"
+            :class="{ 'ui-dialog-icon--danger': tone === 'danger' }"
+          >
+            <slot name="icon" />
+          </span>
+          <h2 :id="titleId">{{ title }}</h2>
+          <IconButton
+            class="ui-dialog-close"
+            label="关闭"
+            size="sm"
+            :disabled="closeDisabled"
+            @click="close"
+          >
+            <X :size="16" />
+          </IconButton>
+        </div>
         <p v-if="description">{{ description }}</p>
         <slot name="header" />
       </header>
@@ -70,7 +77,7 @@ function close() {
   flex-direction: column;
   width: min(400px, 100%);
   max-height: calc(100dvh - 36px);
-  padding: 24px;
+  overflow: hidden;
   border-radius: var(--radius-xl);
 }
 .ui-dialog--md {
@@ -79,21 +86,38 @@ function close() {
 .ui-dialog--lg {
   width: min(680px, 100%);
 }
-.ui-dialog-close {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  z-index: 1;
-}
 .ui-dialog-header {
   flex: none;
-  padding-right: 36px;
+  padding: 20px;
+}
+.ui-dialog-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ui-dialog-titlebar--stacked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  row-gap: 14px;
+}
+.ui-dialog-titlebar--stacked .ui-dialog-icon {
+  grid-column: 1;
+  grid-row: 1;
+}
+.ui-dialog-titlebar--stacked .ui-dialog-close {
+  grid-column: 2;
+  grid-row: 1;
+}
+.ui-dialog-titlebar--stacked h2 {
+  grid-column: 1 / -1;
+  grid-row: 2;
 }
 .ui-dialog-icon {
   display: grid;
   width: 40px;
   height: 40px;
-  margin-bottom: 14px;
+  flex: none;
   border-radius: var(--radius-md);
   color: var(--brand-10);
   background: var(--brand-4);
@@ -104,6 +128,8 @@ function close() {
   background: var(--danger-3);
 }
 h2 {
+  min-width: 0;
+  flex: 1 1 auto;
   margin: 0;
   color: var(--gray-12);
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
@@ -119,8 +145,8 @@ h2 {
 .ui-dialog-body {
   min-height: 0;
   flex: 1 1 auto;
-  margin: 14px -4px -4px;
-  padding: 4px;
+  margin-top: -8px;
+  padding: 2px 20px 20px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -133,13 +159,40 @@ h2 {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 20px;
+  padding: 0 20px 20px;
+}
+@media (max-width: 680px) {
+  .ui-dialog {
+    max-height: calc(100dvh - 20px);
+    border-radius: 20px;
+  }
+  .ui-dialog-header {
+    padding: 16px 14px;
+  }
+  .ui-dialog-titlebar {
+    gap: 10px;
+  }
+  .ui-dialog-titlebar--stacked {
+    row-gap: 10px;
+  }
+  .ui-dialog-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+  .ui-dialog-body {
+    margin-top: -6px;
+    padding: 2px 12px 16px;
+  }
+  .ui-dialog-actions {
+    padding: 0 14px 16px;
+  }
 }
 @media (max-width: 600px) {
   .ui-dialog--sheet {
     width: 100%;
     max-height: calc(100dvh - 24px);
-    padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     border-right: 0;
     border-bottom: 0;
     border-left: 0;

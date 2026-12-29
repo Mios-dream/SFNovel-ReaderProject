@@ -202,18 +202,18 @@ function updateActionLabel() {
 <template>
   <ModalShell :open="open" align="sheet" @close="close">
     <section class="modal glass settings-modal">
-      <IconButton
-        class="close-button"
-        label="关闭"
-        size="sm"
-        :disabled="saving"
-        @click="emit('close')"
-      >
-        <X :size="16" />
-      </IconButton>
       <header class="settings-header">
         <span class="modal-icon"><Settings2 :size="22" /></span>
         <h2>设置</h2>
+        <IconButton
+          class="close-button"
+          label="关闭"
+          size="sm"
+          :disabled="saving"
+          @click="emit('close')"
+        >
+          <X :size="16" />
+        </IconButton>
       </header>
 
       <form
@@ -591,10 +591,11 @@ function updateActionLabel() {
 .settings-header {
   display: flex;
   align-items: center;
-  gap: 13px;
-  padding-right: 48px;
+  gap: 12px;
 }
 .modal h2 {
+  min-width: 0;
+  flex: 1 1 auto;
   color: var(--gray-12);
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 20px;
@@ -602,7 +603,7 @@ function updateActionLabel() {
 }
 .settings-header p {
   margin: 0;
-  color: #99766c;
+  color: var(--gray-11);
   font-size: 12px;
 }
 .modal-icon {
@@ -616,17 +617,12 @@ function updateActionLabel() {
   color: var(--brand-10);
   background: var(--brand-4);
 }
-.close-button {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-}
 .settings-form {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
-  margin-top: 27px;
+  margin-top: 22px;
 }
 .settings-content {
   display: flex;
@@ -634,17 +630,16 @@ function updateActionLabel() {
   gap: 14px;
   min-height: 0;
   overflow-y: auto;
-  padding: 2px 8px 4px 0;
+  padding: 2px 0 4px;
   overscroll-behavior: contain;
 }
 .settings-group {
   padding-bottom: 8px;
-  /* border: 1px solid rgba(217, 173, 151, 0.32); */
   border-radius: 18px;
-  background: rgba(255, 255, 255, 0.58);
+  background: color-mix(in srgb, var(--gray-1) 66%, transparent);
   box-shadow:
-    0 8px 24px rgba(137, 76, 55, 0.045),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+    0 8px 24px rgba(var(--glass-ink), 0.05),
+    inset 0 1px 0 var(--glass-border);
 }
 .settings-group-header {
   display: flex;
@@ -660,18 +655,18 @@ function updateActionLabel() {
   width: 30px;
   height: 30px;
   border-radius: 9px;
-  color: var(--theme-color-dark);
-  background: #ffeadf;
+  color: var(--brand-10);
+  background: var(--brand-4);
 }
 .settings-group-header strong {
-  color: #69453d;
+  color: var(--gray-12);
   font-size: 15px;
   font-weight: 700;
 }
 .settings-group-header small {
   min-width: 0;
   margin-left: auto;
-  color: #a17367;
+  color: var(--gray-11);
   font-size: 12px;
   line-height: 1.4;
   text-align: right;
@@ -693,12 +688,12 @@ function updateActionLabel() {
   display: block;
 }
 .setting-info strong {
-  color: #69453d;
+  color: var(--gray-12);
   font-size: 14px;
 }
 .setting-info small {
   margin-top: 4px;
-  color: #a17367;
+  color: var(--gray-11);
   font-size: 12px;
 }
 .update-group .setting-row {
@@ -710,28 +705,28 @@ function updateActionLabel() {
   align-items: center;
   justify-content: flex-end;
   gap: 9px;
-  color: #987166;
+  color: var(--gray-11);
   font-size: 12px;
 }
 .version-label {
-  color: #8d5948;
+  color: var(--gray-11);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 input {
   width: 130px;
   min-height: 42px;
-  border: 1px solid #efcfbf;
+  border: 1px solid var(--gray-6);
   border-radius: 10px;
   padding: 0 11px;
-  color: #624740;
-  background: #fffaf7;
+  color: var(--gray-12);
+  background: var(--gray-1);
   outline: none;
   font-size: 16px;
 }
 input:focus {
-  border-color: var(--theme-color);
-  box-shadow: 0 0 0 3px #f8d7c6;
+  border-color: var(--brand-9);
+  box-shadow: 0 0 0 3px var(--brand-4);
 }
 input[type="checkbox"] {
   position: absolute;
@@ -750,7 +745,7 @@ input[type="checkbox"] {
   width: 42px;
   height: 24px;
   border-radius: 99px;
-  background: #dfc7bd;
+  background: var(--gray-6);
   transition: background 0.2s;
 }
 .toggle::after {
@@ -760,13 +755,13 @@ input[type="checkbox"] {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #fffaf7;
-  box-shadow: 0 1px 4px rgba(91, 49, 39, 0.2);
+  background: var(--gray-1);
+  box-shadow: 0 1px 4px rgba(var(--glass-ink), 0.2);
   content: "";
   transition: transform 0.2s;
 }
 .toggle-control input:checked + .toggle {
-  background: var(--theme-color);
+  background: var(--brand-9);
 }
 .toggle-control input:checked + .toggle::after {
   transform: translateX(18px);
@@ -781,11 +776,11 @@ input[type="checkbox"] {
   flex: 0 0 auto;
   min-width: 82px;
   min-height: 34px;
-  border: 1px solid #e7bda9;
+  border: 1px solid var(--gray-6);
   border-radius: 9px;
   padding: 0 14px;
-  color: #a05f45;
-  background: #fffaf7;
+  color: var(--gray-11);
+  background: var(--gray-1);
   font-size: 12px;
   font-weight: 600;
   transition:
@@ -794,9 +789,9 @@ input[type="checkbox"] {
     background 0.2s;
 }
 .permission-button:hover:not(:disabled) {
-  border-color: var(--theme-color);
-  color: var(--theme-color-dark);
-  background: #fff0e7;
+  border-color: var(--brand-7);
+  color: var(--brand-11);
+  background: var(--brand-2);
 }
 .permission-button:disabled {
   cursor: default;
@@ -808,8 +803,8 @@ input[type="checkbox"] {
 /* 已授权：保留按钮位置但压成状态标签，避免和可点的按钮看起来一样。 */
 .permission-button.granted {
   border-color: transparent;
-  color: #a17367;
-  background: #f4ebe5;
+  color: var(--gray-11);
+  background: var(--gray-3);
   font-weight: 500;
 }
 .settings-actions {
@@ -827,18 +822,16 @@ input[type="checkbox"] {
   justify-content: center;
   gap: 7px;
   min-height: 40px;
-  /* border: 1px solid #efd0c0; */
   border: none;
   border-radius: 10px;
   padding: 0 13px;
-  color: #8d5948;
-  background: #fffaf7;
+  color: var(--gray-11);
+  background: var(--gray-1);
   font-size: 12px;
 }
 .reset-button:hover {
-  border-color: var(--theme-color);
-  color: var(--theme-color-dark);
-  background: #fff0e7;
+  color: var(--brand-11);
+  background: var(--brand-3);
 }
 
 @media (max-width: 600px) {
@@ -855,7 +848,6 @@ input[type="checkbox"] {
   }
   .settings-header {
     gap: 10px;
-    padding-right: 42px;
   }
   .modal-icon {
     width: 36px;
@@ -869,16 +861,12 @@ input[type="checkbox"] {
   .modal h2 {
     font-size: 20px;
   }
-  .close-button {
-    top: 13px;
-    right: 13px;
-  }
   .settings-form {
     margin-top: 16px;
   }
   .settings-content {
     gap: 12px;
-    padding: 2px 2px 4px 0;
+    padding: 2px 0 4px;
     scroll-padding-bottom: 8px;
   }
   .settings-group {

@@ -110,15 +110,15 @@ function title(media: MediaType) {
   width: 100%;
   min-height: 64px;
   padding: 9px 11px;
-  border: 1px solid #ead1c5;
+  border: 1px solid var(--gray-5);
   border-radius: 10px;
-  color: #69453d;
-  background: rgba(255, 250, 247, 0.78);
+  color: var(--gray-12);
+  background: color-mix(in srgb, var(--gray-2) 82%, transparent);
   text-align: left;
 }
 .export-option:hover:not(:disabled) {
-  border-color: var(--theme-color);
-  background: #fff1e9;
+  border-color: var(--brand-9);
+  background: var(--brand-3);
 }
 .export-option:disabled {
   cursor: not-allowed;
@@ -129,8 +129,8 @@ function title(media: MediaType) {
   width: 36px;
   height: 36px;
   border-radius: 9px;
-  color: var(--theme-color-dark);
-  background: #ffe8db;
+  color: var(--brand-10);
+  background: var(--brand-4);
   place-items: center;
 }
 .audio-icon {
@@ -138,8 +138,8 @@ function title(media: MediaType) {
   background: #fdf1f0;
 }
 .comic-icon {
-  color: #604a91;
-  background: #f1ebfb;
+  color: #735383;
+  background: #f4eef8;
 }
 .option-copy {
   display: grid;
@@ -154,7 +154,7 @@ function title(media: MediaType) {
 }
 .option-copy small,
 .option-count {
-  color: #a47b6d;
+  color: var(--gray-11);
   font-size: 11px;
 }
 .option-count {

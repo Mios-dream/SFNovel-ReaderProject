@@ -64,7 +64,7 @@ withDefaults(
 }
 .ui-icon-button--active,
 .ui-icon-button--active:hover:not(:disabled) {
-  color: #fff;
+  color: var(--on-brand);
   background: var(--brand-9);
 }
 .ui-icon-button:active:not(:disabled) {

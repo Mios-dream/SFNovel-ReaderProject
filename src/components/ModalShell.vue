@@ -76,6 +76,8 @@ const props = withDefaults(
      * `bottom` 贴底抽屉。
      */
     align?: "center" | "sheet" | "start" | "end" | "bottom";
+    /** 透传到 Teleport 根节点的主题作用域，让内部组件共享暗色 Token。 */
+    theme?: "dark";
   }>(),
   { align: "center" },
 );
@@ -200,6 +202,7 @@ onBeforeUnmount(detach);
         ref="root"
         class="modal-shell"
         :class="`modal-shell--${align}`"
+        :data-theme="theme"
         data-modal-layer
         tabindex="-1"
         @pointerdown="onPointerDown"

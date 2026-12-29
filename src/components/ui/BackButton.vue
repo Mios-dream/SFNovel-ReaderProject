@@ -3,7 +3,7 @@ import { ChevronLeft } from "@lucide/vue";
 
 withDefaults(
   defineProps<{
-    variant?: "surface" | "overlay" | "hero";
+    variant?: "surface" | "overlay";
     iconOnly?: boolean;
   }>(),
   { variant: "surface", iconOnly: false },
@@ -44,21 +44,22 @@ withDefaults(
     box-shadow var(--duration-fast) var(--ease-out),
     transform var(--duration-fast) var(--ease-out);
 }
-.ui-back-button--surface,
-.ui-back-button--hero {
-  color: var(--gray-11);
-  background: rgba(255, 253, 251, 0.88);
+.ui-back-button--surface {
+  color: var(--back-fg, var(--gray-11));
+  background: var(
+    --back-bg,
+    color-mix(in srgb, var(--gray-1) 90%, transparent)
+  );
   box-shadow:
-    inset 0 0 0 1px var(--gray-5),
-    0 1px 2px rgba(67, 48, 43, 0.06);
+    inset 0 0 0 1px var(--back-border, var(--gray-5)),
+    0 1px 2px rgba(var(--glass-ink), 0.08);
 }
-.ui-back-button--surface:hover:not(:disabled),
-.ui-back-button--hero:hover:not(:disabled) {
+.ui-back-button--surface:hover:not(:disabled) {
   color: var(--brand-11);
   background: var(--brand-2);
   box-shadow:
     inset 0 0 0 1px var(--brand-6),
-    0 1px 2px rgba(67, 48, 43, 0.06);
+    0 1px 2px rgba(var(--glass-ink), 0.08);
 }
 .ui-back-button--overlay {
   color: #fff;
@@ -90,33 +91,6 @@ withDefaults(
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
-}
-@media (max-width: 900px) {
-  .ui-back-button--hero {
-    width: 44px;
-    height: 44px;
-    padding: 0;
-    color: #fff;
-    background: rgba(32, 24, 20, 0.4);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
-    backdrop-filter: blur(12px);
-  }
-  .ui-back-button--hero:hover:not(:disabled) {
-    color: #fff;
-    background: rgba(32, 24, 20, 0.5);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
-  }
-  .ui-back-button--hero svg {
-    margin-left: -2px;
-  }
-  .ui-back-button--hero .ui-back-button-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-back-button {

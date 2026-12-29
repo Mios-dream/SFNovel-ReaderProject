@@ -34,7 +34,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
     <header
       v-show="visible"
       class="reader-floating-bar reader-top-bar"
-      :class="{ 'reader-dark': dark }"
+      :data-theme="dark ? 'dark' : undefined"
       @click.stop
     >
       <button
@@ -57,7 +57,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
     <footer
       v-show="visible"
       class="reader-dock"
-      :class="{ 'reader-dark': dark }"
+      :data-theme="dark ? 'dark' : undefined"
       @click.stop
     >
       <slot name="panel" />
@@ -85,6 +85,17 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 .reader-floating-bar,
 .reader-dock {
   --reader-dock-width: min(430px, calc(100vw - 24px));
+  --chrome-fg: var(--brand-10);
+  --chrome-subtitle: var(--brand-10);
+  --chrome-hover: color-mix(in srgb, var(--brand-6) 36%, transparent);
+  --chrome-active-bg: var(--gray-1);
+}
+.reader-top-bar[data-theme="dark"],
+.reader-dock[data-theme="dark"] {
+  --chrome-fg: var(--gray-12);
+  --chrome-subtitle: var(--gray-11);
+  --chrome-hover: rgba(255, 255, 255, 0.08);
+  --chrome-active-bg: var(--gray-5);
 }
 
 .reader-floating-bar {
@@ -101,12 +112,12 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   justify-content: flex-start;
   gap: 4px;
   padding: 5px 6px;
-  border: 1px solid rgba(255, 255, 255, 0.74);
+  border: 1px solid var(--glass-border);
   border-radius: 999px;
-  background: rgba(255, 252, 249, 0.9);
+  background: rgba(var(--glass-tint), 0.9);
   box-shadow:
-    0 18px 42px rgba(89, 57, 48, 0.18),
-    0 2px 8px rgba(89, 57, 48, 0.06);
+    0 18px 42px rgba(var(--glass-ink), 0.2),
+    0 2px 8px rgba(var(--glass-ink), 0.08);
   transform: translateX(-50%);
   backdrop-filter: blur(22px) saturate(1.15);
 }
@@ -118,10 +129,11 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   justify-content: center;
   gap: 8px;
   padding: 0 40px 0 0;
-  color: var(--theme-color-dark);
+  color: var(--chrome-fg);
 }
 .reader-heading small {
   flex: 0 0 auto;
+  color: var(--chrome-subtitle);
   font-size: 14px;
 }
 .reader-heading strong {
@@ -139,11 +151,11 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   justify-content: center;
   border: 0;
   border-radius: 18px;
-  color: var(--theme-color-dark);
+  color: var(--chrome-fg);
   background: transparent;
 }
 .reader-icon-button:hover {
-  background: var(--theme-color-light);
+  background: var(--chrome-hover);
 }
 
 .reader-dock {
@@ -164,12 +176,12 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   gap: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.74);
+  border: 1px solid var(--glass-border);
   border-radius: 999px;
-  background: rgba(255, 250, 247, 0.9);
+  background: rgba(var(--glass-tint), 0.9);
   box-shadow:
-    0 18px 42px rgba(89, 57, 48, 0.18),
-    0 2px 8px rgba(89, 57, 48, 0.06);
+    0 18px 42px rgba(var(--glass-ink), 0.2),
+    0 2px 8px rgba(var(--glass-ink), 0.08);
   backdrop-filter: blur(22px) saturate(1.15);
 }
 .reader-control-action {
@@ -181,7 +193,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   gap: 3px;
   border: 0;
   border-radius: 999px;
-  color: var(--theme-color-dark);
+  color: var(--chrome-fg);
   background: transparent;
   font-size: 12px;
   line-height: 1;
@@ -191,11 +203,11 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
     transform 150ms ease;
 }
 .reader-control-action:hover {
-  background: rgba(242, 219, 205, 0.6);
+  background: var(--chrome-hover);
 }
 .reader-control-action.active {
-  color: #a85a39;
-  background: rgba(226, 148, 100, 0.16);
+  color: var(--brand-11);
+  background: var(--brand-3);
 }
 .reader-control-action:active {
   transform: scale(0.96);
@@ -205,10 +217,10 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 .reader-dock :deep(.reader-panel) {
   width: min(340px, 100%);
   padding: 6px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.74);
+  border: 1px solid var(--glass-border);
   border-radius: 18px;
-  background: rgba(255, 252, 249, 0.92);
-  box-shadow: 0 12px 30px rgba(89, 57, 48, 0.13);
+  background: rgba(var(--glass-tint), 0.92);
+  box-shadow: 0 12px 30px rgba(var(--glass-ink), 0.16);
   backdrop-filter: blur(20px) saturate(1.1);
 }
 .reader-dock :deep(.reader-setting-row) {
@@ -221,10 +233,10 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 .reader-dock :deep(.reader-setting-row + .reader-setting-row) {
   margin-top: 2px;
   padding-top: 2px;
-  border-top: 1px solid rgba(202, 174, 159, 0.24);
+  border-top: 1px solid var(--gray-5);
 }
 .reader-dock :deep(.reader-setting-label) {
-  color: var(--muted);
+  color: var(--gray-11);
   font-size: 12px;
 }
 .reader-dock :deep(.reader-segment) {
@@ -233,14 +245,14 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   gap: 2px;
   padding: 2px;
   border-radius: 10px;
-  background: rgba(242, 228, 218, 0.82);
+  background: var(--gray-3);
 }
 .reader-dock :deep(.reader-segment button) {
   height: 28px;
   padding: 0 10px;
   border: 0;
   border-radius: 8px;
-  color: #8b7167;
+  color: var(--gray-11);
   background: transparent;
   font-size: 12px;
   transition:
@@ -248,9 +260,9 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
     background 150ms ease;
 }
 .reader-dock :deep(.reader-segment button.active) {
-  color: var(--theme-color-dark);
-  background: #fffaf6;
-  box-shadow: 0 1px 4px rgba(89, 57, 48, 0.1);
+  color: var(--brand-11);
+  background: var(--chrome-active-bg);
+  box-shadow: 0 1px 4px rgba(var(--glass-ink), 0.14);
 }
 .reader-dock :deep(.reader-segment button:disabled) {
   opacity: 0.32;
@@ -262,7 +274,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   gap: 2px;
   padding: 2px;
   border-radius: 10px;
-  background: rgba(242, 228, 218, 0.82);
+  background: var(--gray-3);
 }
 .reader-dock :deep(.reader-stepper button) {
   display: inline-flex;
@@ -273,7 +285,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   padding: 0;
   border: 0;
   border-radius: 8px;
-  color: var(--theme-color-dark);
+  color: var(--chrome-fg);
   background: transparent;
   font-size: 16px;
   line-height: 1;
@@ -283,7 +295,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
     transform 150ms ease;
 }
 .reader-dock :deep(.reader-stepper button:hover:not(:disabled)) {
-  background: #fffaf6;
+  background: var(--chrome-active-bg);
 }
 .reader-dock :deep(.reader-stepper button:active:not(:disabled)) {
   transform: scale(0.92);
@@ -294,7 +306,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 }
 .reader-dock :deep(.reader-stepper-value) {
   min-width: 40px;
-  color: var(--theme-color-dark);
+  color: var(--chrome-fg);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   text-align: center;
@@ -304,7 +316,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   width: 1px;
   height: 15px;
   margin: 0 2px;
-  background: rgba(202, 174, 159, 0.5);
+  background: var(--gray-6);
 }
 .reader-dock :deep(.reader-mode-options) {
   display: grid;
@@ -320,8 +332,8 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   padding: 0;
   border: 0;
   border-radius: 12px;
-  color: #8b7167;
-  background: rgba(242, 228, 218, 0.6);
+  color: var(--gray-11);
+  background: var(--gray-3);
   font-size: 12px;
   font-weight: 500;
   transition:
@@ -330,9 +342,9 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
     box-shadow 150ms ease;
 }
 .reader-dock :deep(.reader-mode-options button.active) {
-  color: var(--theme-color-dark);
-  background: #fffaf6;
-  box-shadow: 0 1px 5px rgba(89, 57, 48, 0.11);
+  color: var(--brand-11);
+  background: var(--chrome-active-bg);
+  box-shadow: 0 1px 5px rgba(var(--glass-ink), 0.14);
 }
 .reader-dock :deep(.reader-progress-control) {
   display: flex;
@@ -341,10 +353,10 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   align-items: center;
   gap: 6px;
   padding: 4px 5px;
-  border: 1px solid rgba(255, 255, 255, 0.74);
+  border: 1px solid var(--glass-border);
   border-radius: 999px;
-  background: rgba(255, 252, 249, 0.9);
-  box-shadow: 0 10px 26px rgba(89, 57, 48, 0.12);
+  background: rgba(var(--glass-tint), 0.9);
+  box-shadow: 0 10px 26px rgba(var(--glass-ink), 0.16);
   backdrop-filter: blur(18px);
 }
 .reader-dock :deep(.reader-turn-button) {
@@ -356,7 +368,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   justify-content: center;
   border: 0;
   border-radius: 50%;
-  color: var(--theme-color-dark);
+  color: var(--chrome-fg);
   background: transparent;
   transition:
     color 150ms ease,
@@ -364,7 +376,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
     transform 150ms ease;
 }
 .reader-dock :deep(.reader-turn-button:hover:not(:disabled)) {
-  background: rgba(242, 219, 205, 0.7);
+  background: var(--chrome-hover);
 }
 .reader-dock :deep(.reader-turn-button:active:not(:disabled)) {
   transform: scale(0.92);
@@ -384,13 +396,13 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   flex: 1 1 auto;
   overflow: hidden;
   border-radius: 999px;
-  background: rgba(201, 111, 72, 0.16);
+  background: color-mix(in srgb, var(--brand-9) 20%, transparent);
 }
 .reader-dock :deep(.reader-progress-track span) {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #e29464, #cf7952);
+  background: linear-gradient(90deg, var(--brand-9), var(--brand-10));
   transition: width 180ms ease-out;
 }
 .reader-dock :deep(.reader-theme-options) {
@@ -404,7 +416,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 .reader-dock :deep(.reader-theme-options button) {
   height: 30px;
   padding: 0;
-  border: 1px solid rgba(89, 57, 48, 0.16);
+  border: 1px solid var(--gray-6);
   border-radius: 10px;
   transition:
     transform 150ms ease,
@@ -415,8 +427,8 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   transform: scale(0.95);
 }
 .reader-dock :deep(.reader-theme-options button.active) {
-  border-color: var(--theme-color-dark);
-  box-shadow: 0 0 0 2px rgba(201, 111, 72, 0.38);
+  border-color: var(--brand-10);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-9) 42%, transparent);
 }
 .reader-dock :deep(.reader-slider-wrap) {
   display: flex;
@@ -424,7 +436,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   flex: 1 1 auto;
   align-items: center;
   gap: 8px;
-  color: var(--muted);
+  color: var(--gray-11);
 }
 .reader-dock :deep(.reader-slider) {
   flex: 1 1 auto;
@@ -434,10 +446,10 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   border-radius: 999px;
   background: linear-gradient(
     90deg,
-    var(--theme-color) 0%,
-    var(--theme-color) var(--slider-percent, 100%),
-    rgba(201, 111, 72, 0.18) var(--slider-percent, 100%),
-    rgba(201, 111, 72, 0.18) 100%
+    var(--brand-9) 0%,
+    var(--brand-9) var(--slider-percent, 100%),
+    color-mix(in srgb, var(--gray-11) 24%, transparent) var(--slider-percent, 100%),
+    color-mix(in srgb, var(--gray-11) 24%, transparent) 100%
   );
   appearance: none;
   -webkit-appearance: none;
@@ -446,10 +458,10 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 .reader-dock :deep(.reader-slider::-webkit-slider-thumb) {
   width: 16px;
   height: 16px;
-  border: 2px solid #fffaf6;
+  border: 2px solid var(--gray-2);
   border-radius: 50%;
-  background: var(--theme-color-dark);
-  box-shadow: 0 1px 4px rgba(89, 57, 48, 0.28);
+  background: var(--brand-10);
+  box-shadow: 0 1px 4px rgba(var(--glass-ink), 0.32);
   appearance: none;
   -webkit-appearance: none;
   transition: transform 140ms ease;
@@ -460,10 +472,10 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 .reader-dock :deep(.reader-slider::-moz-range-thumb) {
   width: 16px;
   height: 16px;
-  border: 2px solid #fffaf6;
+  border: 2px solid var(--gray-2);
   border-radius: 50%;
-  background: var(--theme-color-dark);
-  box-shadow: 0 1px 4px rgba(89, 57, 48, 0.28);
+  background: var(--brand-10);
+  box-shadow: 0 1px 4px rgba(var(--glass-ink), 0.32);
 }
 
 .reader-dock :deep(.reader-switch) {
@@ -476,7 +488,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   padding: 2px;
   border: 0;
   border-radius: 999px;
-  background: rgba(202, 174, 159, 0.45);
+  background: var(--gray-5);
   transition: background-color 180ms ease;
 }
 .reader-dock :deep(.reader-switch span) {
@@ -484,171 +496,25 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   height: 20px;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 1px 3px rgba(89, 57, 48, 0.24);
+  box-shadow: 0 1px 3px rgba(var(--glass-ink), 0.24);
   transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .reader-dock :deep(.reader-switch.active) {
-  background: var(--theme-color);
+  background: var(--brand-9);
 }
 .reader-dock :deep(.reader-switch.active span) {
   transform: translateX(18px);
 }
 .reader-control-action:focus-visible,
 .reader-dock :deep(.reader-turn-button:focus-visible),
-  .reader-dock :deep(.reader-segment button:focus-visible),
-  .reader-dock :deep(.reader-stepper button:focus-visible),
-  .reader-dock :deep(.reader-mode-options button:focus-visible),
-  .reader-dock :deep(.reader-theme-options button:focus-visible),
-  .reader-dock :deep(.reader-slider:focus-visible),
-  .reader-dock :deep(.reader-switch:focus-visible) {
-  outline: 2px solid rgba(201, 111, 72, 0.55);
+.reader-dock :deep(.reader-segment button:focus-visible),
+.reader-dock :deep(.reader-stepper button:focus-visible),
+.reader-dock :deep(.reader-mode-options button:focus-visible),
+.reader-dock :deep(.reader-theme-options button:focus-visible),
+.reader-dock :deep(.reader-slider:focus-visible),
+.reader-dock :deep(.reader-switch:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--brand-9) 60%, transparent);
   outline-offset: 2px;
-}
-
-/* 夜间模式：Radix Sand Dark 中性深灰 + 暖橙品牌高亮 */
-.reader-top-bar.reader-dark {
-  border-color: rgba(255, 255, 255, 0.09);
-  background: rgba(34, 34, 33, 0.9);
-  box-shadow:
-    0 18px 42px rgba(0, 0, 0, 0.45),
-    0 2px 8px rgba(0, 0, 0, 0.24);
-}
-.reader-top-bar.reader-dark .reader-heading {
-  color: #eeeeec;
-}
-.reader-top-bar.reader-dark .reader-heading small {
-  color: #b5b3ad;
-}
-.reader-top-bar.reader-dark .reader-icon-button {
-  color: #d5d3cc;
-}
-.reader-top-bar.reader-dark .reader-icon-button:hover {
-  color: #eeeeec;
-  background: rgba(255, 255, 255, 0.08);
-}
-.reader-dock.reader-dark .reader-control-bar {
-  border-color: rgba(255, 255, 255, 0.09);
-  background: rgba(34, 34, 33, 0.9);
-  box-shadow:
-    0 18px 42px rgba(0, 0, 0, 0.45),
-    0 2px 8px rgba(0, 0, 0, 0.24);
-}
-.reader-dock.reader-dark .reader-control-action {
-  color: #d5d3cc;
-}
-.reader-dock.reader-dark .reader-control-action:hover {
-  color: #eeeeec;
-  background: rgba(255, 255, 255, 0.07);
-}
-.reader-dock.reader-dark .reader-control-action.active {
-  color: #eb9f73;
-  background: rgba(226, 148, 100, 0.18);
-}
-.reader-dock.reader-dark :deep(.reader-panel) {
-  border-color: rgba(255, 255, 255, 0.09);
-  background: rgba(34, 34, 33, 0.92);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
-}
-.reader-dock.reader-dark :deep(.reader-setting-row + .reader-setting-row) {
-  border-top-color: #3b3a37;
-}
-.reader-dock.reader-dark :deep(.reader-setting-label) {
-  color: #b5b3ad;
-}
-.reader-dock.reader-dark :deep(.reader-segment),
-.reader-dock.reader-dark :deep(.reader-stepper) {
-  background: #2a2a28;
-}
-.reader-dock.reader-dark :deep(.reader-segment button) {
-  color: #b5b3ad;
-}
-.reader-dock.reader-dark :deep(.reader-segment button.active) {
-  color: #eb9f73;
-  background: #3b3a37;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
-}
-.reader-dock.reader-dark :deep(.reader-stepper button),
-.reader-dock.reader-dark :deep(.reader-stepper-value) {
-  color: #eeeeec;
-}
-.reader-dock.reader-dark :deep(.reader-stepper button:hover:not(:disabled)) {
-  background: #3b3a37;
-}
-.reader-dock.reader-dark :deep(.reader-stepper-divider) {
-  background: #494844;
-}
-.reader-dock.reader-dark :deep(.reader-mode-options button) {
-  color: #b5b3ad;
-  background: #2a2a28;
-}
-.reader-dock.reader-dark :deep(.reader-mode-options button.active) {
-  color: #eb9f73;
-  background: #3b3a37;
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.28);
-}
-.reader-dock.reader-dark :deep(.reader-progress-control) {
-  border-color: rgba(255, 255, 255, 0.09);
-  background: rgba(34, 34, 33, 0.9);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
-}
-.reader-dock.reader-dark :deep(.reader-turn-button) {
-  color: #d5d3cc;
-}
-.reader-dock.reader-dark :deep(.reader-turn-button:hover:not(:disabled)) {
-  color: #eeeeec;
-  background: rgba(255, 255, 255, 0.08);
-}
-.reader-dock.reader-dark :deep(.reader-progress-track) {
-  background: rgba(235, 159, 115, 0.2);
-}
-.reader-dock.reader-dark :deep(.reader-progress-track span) {
-  background: linear-gradient(90deg, #eb9f73, #e29464);
-}
-.reader-dock.reader-dark :deep(.reader-theme-options button) {
-  border-color: rgba(255, 255, 255, 0.14);
-}
-.reader-dock.reader-dark :deep(.reader-theme-options button.active) {
-  border-color: #eb9f73;
-  box-shadow: 0 0 0 2px rgba(235, 159, 115, 0.42);
-}
-.reader-dock.reader-dark :deep(.reader-slider-wrap) {
-  color: #b5b3ad;
-}
-.reader-dock.reader-dark :deep(.reader-slider) {
-  background: linear-gradient(
-    90deg,
-    #eb9f73 0%,
-    #eb9f73 var(--slider-percent, 100%),
-    rgba(255, 255, 255, 0.16) var(--slider-percent, 100%),
-    rgba(255, 255, 255, 0.16) 100%
-  );
-}
-.reader-dock.reader-dark :deep(.reader-slider::-webkit-slider-thumb) {
-  border-color: #222221;
-  background: #eb9f73;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-}
-.reader-dock.reader-dark :deep(.reader-slider::-moz-range-thumb) {
-  border-color: #222221;
-  background: #eb9f73;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-}
-
-.reader-dock.reader-dark :deep(.reader-switch) {
-  background: #3b3a37;
-}
-.reader-dock.reader-dark :deep(.reader-switch.active) {
-  background: #e29464;
-}
-.reader-dock.reader-dark .reader-control-action:focus-visible,
-.reader-dock.reader-dark :deep(.reader-turn-button:focus-visible),
-.reader-dock.reader-dark :deep(.reader-segment button:focus-visible),
-.reader-dock.reader-dark :deep(.reader-stepper button:focus-visible),
-.reader-dock.reader-dark :deep(.reader-mode-options button:focus-visible),
-.reader-dock.reader-dark :deep(.reader-theme-options button:focus-visible),
-.reader-dock.reader-dark :deep(.reader-slider:focus-visible),
-.reader-dock.reader-dark :deep(.reader-switch:focus-visible) {
-  outline-color: rgba(235, 159, 115, 0.65);
 }
 
 /* 进出场：顶栏自上方、坞自下方，面板在坞内单独淡入。 */

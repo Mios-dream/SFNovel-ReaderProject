@@ -54,17 +54,17 @@ withDefaults(
   opacity: 0.5;
 }
 .ui-button--primary {
-  color: #fff;
+  color: var(--on-brand);
   background: var(--brand-9);
-  box-shadow: 0 6px 14px -6px rgba(201, 111, 72, 0.6);
+  box-shadow: 0 6px 14px -6px color-mix(in srgb, var(--brand-10) 60%, transparent);
 }
 .ui-button--primary:hover:not(:disabled) {
   background: var(--brand-10);
 }
 .ui-button--secondary {
-  border-color: var(--brand-6);
-  color: var(--brand-11);
-  background: var(--gray-2);
+  border-color: var(--gray-6);
+  color: var(--gray-11);
+  background: var(--gray-1);
 }
 .ui-button--secondary:hover:not(:disabled) {
   border-color: var(--brand-7);

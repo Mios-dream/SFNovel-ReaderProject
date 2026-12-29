@@ -1028,7 +1028,8 @@ onBeforeUnmount(() => {
     v-if="chapter"
     ref="readerElement"
     class="reader"
-    :class="{ 'paged-reader': displayMode === 'paged', 'reader-dark': isDark }"
+    :class="{ 'paged-reader': displayMode === 'paged' }"
+    :data-theme="isDark ? 'dark' : undefined"
     :style="readerThemeVars"
     @click="handleReaderClick"
     @scroll.passive="updateScrollProgress"
@@ -1288,7 +1289,7 @@ onBeforeUnmount(() => {
   <section
     v-else
     class="reader-state"
-    :class="{ 'reader-dark': isDark }"
+    :data-theme="isDark ? 'dark' : undefined"
     :style="readerThemeVars"
   >
     <BackButton
@@ -1353,7 +1354,7 @@ onBeforeUnmount(() => {
         <button
           v-else
           class="directory-chapter"
-          :class="{ active: row.id === activeChapter?.id, dark: isDark }"
+          :class="{ active: row.id === activeChapter?.id }"
           @click="openChapter(row.id)"
         >
           <strong>{{ row.title }}</strong>
@@ -1438,7 +1439,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--reader-border, rgba(224, 176, 154, 0.56));
   border-radius: 8px;
   background: var(--reader-surface, rgba(255, 250, 247, 0.76));
-  box-shadow: 0 12px 28px rgba(137, 76, 55, 0.08);
+  box-shadow: 0 12px 28px rgba(var(--glass-ink), 0.1);
   font-family: "Microsoft YaHei", sans-serif;
   font-size: 16px;
   line-height: 2;
@@ -1489,7 +1490,7 @@ onBeforeUnmount(() => {
 .page-flip-chrome {
   position: absolute;
   z-index: 20;
-  color: var(--theme-color-dark);
+  color: var(--brand-10);
   /* 仅按钮本身开启命中，容器不遮挡画布手势。 */
   pointer-events: none;
 }
@@ -1521,12 +1522,12 @@ onBeforeUnmount(() => {
   justify-content: center;
   border: 0;
   border-radius: 50%;
-  color: var(--theme-color-dark);
+  color: var(--brand-10);
   background: transparent;
   pointer-events: auto;
 }
 .page-flip-back:hover {
-  background: var(--theme-color-light);
+  background: var(--brand-4);
 }
 .page-flip-bottom-meta {
   right: max(14px, env(safe-area-inset-right));
@@ -1535,7 +1536,7 @@ onBeforeUnmount(() => {
   max-width: min(60%, 360px);
   gap: 8px;
   align-items: center;
-  color: var(--muted);
+  color: var(--reader-muted, var(--gray-11));
   font-size: 11px;
   line-height: 1.2;
 }
@@ -1546,7 +1547,7 @@ onBeforeUnmount(() => {
 }
 .chapter-title {
   margin: 0 0 26px;
-  color: var(--ink);
+  color: var(--reader-ink, var(--gray-12));
   font-size: clamp(24px, 5vw, 34px);
   line-height: 1.35;
 }
@@ -1558,8 +1559,8 @@ onBeforeUnmount(() => {
   gap: 10px;
   padding: 0 18px;
   border: 0;
-  border-top: 1px solid rgba(202, 174, 159, 0.16);
-  color: var(--ink);
+  border-top: 1px solid var(--gray-4);
+  color: var(--gray-12);
   background: transparent;
   font: inherit;
   font-size: 13px;
@@ -1578,12 +1579,12 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .directory-chapter:hover {
-  color: var(--theme-color-dark);
-  background: rgba(246, 195, 160, 0.2);
+  color: var(--brand-11);
+  background: var(--brand-2);
 }
 .directory-chapter.active {
-  color: #a85a39;
-  background: rgba(226, 148, 100, 0.16);
+  color: var(--brand-11);
+  background: var(--brand-3);
   font-weight: 600;
 }
 .directory-row-meta {
@@ -1595,7 +1596,7 @@ onBeforeUnmount(() => {
 }
 .directory-current-icon {
   flex: 0 0 auto;
-  color: var(--theme-color-dark);
+  color: var(--brand-11);
 }
 .vip-badge {
   display: inline-flex;
@@ -1605,15 +1606,15 @@ onBeforeUnmount(() => {
   gap: 3px;
   padding: 0 6px;
   border-radius: 999px;
-  color: #a85a39;
-  background: rgba(226, 148, 100, 0.16);
+  color: var(--brand-11);
+  background: var(--brand-3);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
 }
 .vip-badge.unlocked {
-  color: #4f8068;
-  background: #e7f1ea;
+  color: var(--success-11);
+  background: var(--success-3);
 }
 .reader-error-banner {
   position: fixed;
@@ -1627,11 +1628,11 @@ onBeforeUnmount(() => {
   max-width: 760px;
   margin: 0 auto;
   padding: 9px 12px;
-  border: 1px solid rgba(224, 176, 154, 0.7);
+  border: 1px solid var(--gray-6);
   border-radius: 8px;
-  color: #8f4b36;
-  background: rgba(255, 247, 241, 0.96);
-  box-shadow: 0 8px 24px rgba(137, 76, 55, 0.12);
+  color: var(--danger-11);
+  background: rgba(var(--glass-tint), 0.94);
+  box-shadow: 0 8px 24px rgba(var(--glass-ink), 0.16);
   font-size: 12px;
 }
 .reader-error-banner span {
@@ -1645,16 +1646,16 @@ onBeforeUnmount(() => {
 .reader-state-actions button {
   flex: 0 0 auto;
   padding: 6px 10px;
-  border: 1px solid rgba(214, 143, 113, 0.56);
+  border: 1px solid var(--brand-6);
   border-radius: 6px;
-  color: var(--theme-color-dark);
-  background: #fffaf7;
+  color: var(--brand-11);
+  background: var(--gray-2);
   font-size: 12px;
 }
 .reader-error-banner button:hover,
 .reader-state-actions button:hover {
-  color: #fff;
-  background: var(--theme-color);
+  color: var(--on-brand);
+  background: var(--brand-9);
 }
 .reader-state {
   position: fixed;
@@ -1664,8 +1665,8 @@ onBeforeUnmount(() => {
   justify-items: center;
   gap: 10px;
   padding: 32px;
-  color: var(--theme-color-dark);
-  background: var(--background-color);
+  color: var(--brand-10);
+  background: var(--reader-bg, var(--background-color));
   text-align: center;
 }
 .reader-state-back {
@@ -1679,7 +1680,7 @@ onBeforeUnmount(() => {
 }
 .reader-state > span {
   max-width: min(560px, 86vw);
-  color: var(--muted);
+  color: var(--gray-11);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -1719,90 +1720,23 @@ onBeforeUnmount(() => {
   background: #000;
 }
 
-.chapter-title {
-  color: var(--reader-ink, var(--ink));
-}
-.page-flip-bottom-meta {
-  color: var(--reader-muted, var(--muted));
-}
-.reader-state {
-  background: var(--reader-bg, var(--background-color));
-}
-
-/* 夜间模式：Radix Sand Dark 色阶，减少暗环境眩光 */
-.reader.reader-dark .chapter-content {
+/* 夜间模式非颜色微调：插图压暗、翻页顶部导航退回中性色避免眩光 */
+.reader[data-theme="dark"] .chapter-content {
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
 }
-.reader.reader-dark .chapter-title {
-  color: #eeeeec;
+.reader[data-theme="dark"] .chapter-title {
+  color: var(--gray-12);
 }
-.reader.reader-dark .chapter-image {
+.reader[data-theme="dark"] .chapter-image {
   filter: brightness(0.88);
 }
-.reader.reader-dark .page-flip-chrome,
-.reader.reader-dark .page-flip-back {
-  color: #d5d3cc;
+.reader[data-theme="dark"] .page-flip-chrome,
+.reader[data-theme="dark"] .page-flip-back {
+  color: var(--reader-ink);
 }
-.reader.reader-dark .page-flip-back:hover {
-  color: #eeeeec;
+.reader[data-theme="dark"] .page-flip-back:hover {
+  color: var(--gray-12);
   background: rgba(255, 255, 255, 0.08);
-}
-.reader.reader-dark .reader-error-banner {
-  border-color: #494844;
-  color: #f0a97d;
-  background: rgba(34, 34, 33, 0.96);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-}
-.reader.reader-dark .reader-error-banner button,
-.reader-state.reader-dark .reader-state-actions button {
-  border-color: rgba(235, 159, 115, 0.45);
-  color: #eb9f73;
-  background: #222221;
-}
-.reader.reader-dark .reader-error-banner button:hover,
-.reader-state.reader-dark .reader-state-actions button:hover {
-  color: #191918;
-  background: #eb9f73;
-}
-.reader-state.reader-dark > span {
-  color: #b5b3ad;
-}
-.reader-state.reader-dark .reader-state-back {
-  color: #d5d3cc;
-  background: rgba(34, 34, 33, 0.94);
-  box-shadow:
-    inset 0 0 0 1px #3b3a37,
-    0 7px 20px rgba(0, 0, 0, 0.36);
-}
-.reader-state.reader-dark .reader-state-back:hover {
-  color: #191918;
-  background: #eb9f73;
-  box-shadow:
-    inset 0 0 0 1px #eb9f73,
-    0 7px 20px rgba(0, 0, 0, 0.36);
-}
-.directory-chapter.dark {
-  border-top-color: #2a2a28;
-  color: #d5d3cc;
-}
-.directory-chapter.dark:hover {
-  color: #eeeeec;
-  background: rgba(255, 255, 255, 0.06);
-}
-.directory-chapter.dark.active {
-  color: #eb9f73;
-  background: rgba(226, 148, 100, 0.18);
-}
-.directory-chapter.dark .directory-current-icon {
-  color: #eb9f73;
-}
-.directory-chapter.dark .vip-badge {
-  color: #eb9f73;
-  background: rgba(226, 148, 100, 0.18);
-}
-.directory-chapter.dark .vip-badge.unlocked {
-  color: #56ba9f;
-  background: rgba(86, 186, 159, 0.16);
 }
 
 @media (max-width: 760px) {
@@ -1811,7 +1745,7 @@ onBeforeUnmount(() => {
     padding: 0 0 56px;
   }
   .chapter-content,
-  .reader.reader-dark .chapter-content {
+  .reader[data-theme="dark"] .chapter-content {
     border: 0;
     background: none;
     box-shadow: none;

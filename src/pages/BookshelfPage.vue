@@ -256,7 +256,7 @@ function jumpToPage(event: Event) {
 .bookshelf-page {
   min-width: 0;
   height: 100%;
-  padding: 0px 42px 28px 18px;
+  padding: 0 18px 28px;
   overflow-y: auto;
   background-color: var(--background-color);
   scrollbar-gutter: stable;
@@ -450,6 +450,9 @@ function jumpToPage(event: Event) {
     padding: 10px 0 0;
     overflow: visible;
   }
+  .shelf-head {
+    align-items: center;
+  }
   .novel-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 18px 12px;
@@ -528,8 +531,8 @@ function jumpToPage(event: Event) {
     background: #fdf1f0;
   }
   .shelf-grid :deep(.media-type-comic) {
-    color: #8b6a9b;
-    background: #faf4fc;
+    color: #735383;
+    background: #f4eef8;
   }
   .shelf-grid :deep(.media-type-novel) {
     display: none;

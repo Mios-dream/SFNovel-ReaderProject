@@ -76,12 +76,12 @@ const emit = defineEmits<{
 <style scoped>
 .queue-empty {
   margin: auto 0;
-  color: #b28d82;
+  color: var(--gray-11);
   font-size: 12px;
   text-align: center;
 }
 .queue-empty svg {
-  color: #e8ad8f;
+  color: var(--brand-7);
 }
 .job-list {
   display: grid;
@@ -89,7 +89,7 @@ const emit = defineEmits<{
 }
 .job {
   padding-bottom: 14px;
-  border-bottom: 1px solid rgba(166, 100, 76, 0.15);
+  border-bottom: 1px solid var(--gray-4);
 }
 .job-row {
   display: flex;
@@ -99,7 +99,7 @@ const emit = defineEmits<{
 .job-row strong {
   flex: 1;
   overflow: hidden;
-  color: #65433c;
+  color: var(--gray-12);
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 14px;
   text-overflow: ellipsis;
@@ -111,14 +111,14 @@ const emit = defineEmits<{
   width: 23px;
   height: 23px;
   border-radius: 8px;
-  color: var(--theme-color-dark);
-  background: #ffe8d9;
+  color: var(--brand-10);
+  background: var(--brand-4);
   place-items: center;
 }
 .job-status.error,
 .job-status.cancelled {
-  color: #bb594f;
-  background: #f7d6d0;
+  color: var(--danger-11);
+  background: var(--danger-3);
 }
 .cancel-button {
   display: grid;
@@ -127,30 +127,38 @@ const emit = defineEmits<{
   height: 25px;
   border: 0;
   border-radius: 8px;
-  color: #b85f51;
-  background: #f9ddd7;
+  color: var(--brand-11);
+  background: var(--brand-3);
   place-items: center;
 }
 .cancel-button:hover {
+  color: var(--on-brand);
+  background: var(--brand-9);
+}
+.delete-job-button {
+  color: var(--danger-11);
+  background: var(--danger-3);
+}
+.delete-job-button:hover {
   color: #fff;
-  background: #e99585;
+  background: var(--danger-9);
 }
 .job p {
   margin: 7px 0;
-  color: #a78378;
+  color: var(--gray-11);
   font-size: 11px;
 }
 .progress {
   height: 5px;
   overflow: hidden;
   border-radius: 99px;
-  background: #f1ded5;
+  background: var(--gray-4);
 }
 .progress i {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--theme-color);
+  background: var(--brand-9);
   transition: width 0.35s;
 }
 .open-file {
@@ -158,7 +166,7 @@ const emit = defineEmits<{
   align-items: center;
   gap: 2px;
   margin-top: 8px;
-  color: var(--theme-color-dark);
+  color: var(--brand-10);
   font-size: 11px;
   font-weight: 600;
   text-decoration: none;

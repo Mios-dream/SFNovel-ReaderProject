@@ -100,7 +100,7 @@ function navigate(view: ViewName) {
     overflow: visible;
   }
   .queue-fab {
-    right: 18px;
+    right: 12px;
     bottom: calc(70px + env(safe-area-inset-bottom));
     width: 52px;
     height: 52px;
