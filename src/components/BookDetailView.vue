@@ -10,7 +10,6 @@ import {
   BookOpen,
   Bookmark,
   CheckCircle2,
-  ChevronLeft,
   ChevronRight,
   Download,
   FileDown,
@@ -31,6 +30,8 @@ import BookCommentCard from "./BookCommentCard.vue";
 import DiscussionDanmaku from "./DiscussionDanmaku.vue";
 import DiscussionTabs from "./DiscussionTabs.vue";
 import DrawerShell from "./DrawerShell.vue";
+import BackButton from "./ui/BackButton.vue";
+import IconButton from "./ui/IconButton.vue";
 import DirectoryGroupTitle, {
   DIRECTORY_GROUP_HEIGHT,
 } from "./DirectoryGroupTitle.vue";
@@ -446,9 +447,7 @@ function groupChaptersByVolume(chapters: Chapter[]) {
       />
       <div class="hero-shade" />
       <header class="detail-navigation">
-        <button class="nav-circle" title="返回上一页" @click="goBack">
-          <ChevronLeft :size="22" /><span class="desktop-nav-label">返回</span>
-        </button>
+        <BackButton variant="hero" title="返回上一页" @click="goBack" />
         <span class="local-label"><LibraryBig :size="14" />{{ props.badgeLabel }}</span>
       </header>
       <div class="hero-copy">
@@ -616,9 +615,13 @@ function groupChaptersByVolume(chapters: Chapter[]) {
             <small>ABOUT THIS BOOK</small>
             <h3 id="remote-full-description-title">内容简介</h3>
           </div>
-          <button title="关闭简介" @click="descriptionModalOpen = false">
-            <X :size="19" />
-          </button>
+          <IconButton
+            label="关闭简介"
+            size="sm"
+            @click="descriptionModalOpen = false"
+          >
+            <X :size="16" />
+          </IconButton>
         </header>
         <p>{{ novel.description || "暂无简介" }}</p>
       </section>
@@ -1007,9 +1010,7 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   </section>
   <main v-else class="detail-page detail-state">
     <header class="detail-navigation">
-      <button class="nav-circle" title="返回上一页" @click="goBack">
-        <ChevronLeft :size="22" /><span class="desktop-nav-label">返回</span>
-      </button>
+      <BackButton variant="hero" title="返回上一页" @click="goBack" />
     </header>
     <div class="detail-loading">
       {{ props.loadingText || "未找到作品" }}
@@ -1053,13 +1054,6 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-.nav-circle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  font: inherit;
 }
 .local-label {
   display: inline-flex;
@@ -1427,18 +1421,6 @@ svg.remote-comic-cover {
     width: min(1180px, calc(100% - 64px));
     margin: 0 auto;
     padding: 18px 0 14px;
-  }
-  .nav-circle {
-    min-height: 38px;
-    gap: 4px;
-    padding: 0 14px 0 9px;
-    border: 1px solid #eaded2;
-    border-radius: 12px;
-    color: #765f54;
-    background: #fffdf8;
-  }
-  .desktop-nav-label {
-    font-size: 12px;
   }
   .local-label {
     padding: 7px 10px;
@@ -1839,16 +1821,6 @@ svg.remote-comic-cover {
   }
   .detail-navigation {
     padding: calc(5px + env(safe-area-inset-top)) 16px 14px;
-  }
-  .nav-circle {
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    color: #fff;
-    background: rgba(32, 29, 24, 0.48);
-  }
-  .desktop-nav-label {
-    display: none;
   }
   .local-label {
     padding: 8px 10px;
@@ -2346,18 +2318,6 @@ svg.remote-comic-cover {
   color: #4c4037;
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 22px;
-}
-.description-modal header button {
-  display: inline-flex;
-  width: 34px;
-  height: 34px;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 50%;
-  color: #79695e;
-  background: #f6efe7;
 }
 .description-modal p {
   margin: 20px 0 0;

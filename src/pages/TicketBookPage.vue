@@ -3,8 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   BookOpen,
+  Calendar,
   Check,
-  ChevronLeft,
   ChevronRight,
   Download,
   Headphones,
@@ -14,8 +14,17 @@ import {
   RefreshCw,
   Ticket,
 } from "@lucide/vue";
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from "vue";
 import ModalShell from "../components/ModalShell.vue";
+import BackButton from "../components/ui/BackButton.vue";
 import { reportError, showToast } from "../composables/useToast";
 import { useBackLayer } from "../desk/backLayers";
 import { useAuth, useWorkspace } from "../desk";
@@ -209,7 +218,7 @@ function restoreQuotes() {
 }
 
 const activeQuote = computed({
-  get: () => (selectedWork.value ? quotes[selectedWork.value.key] ?? "" : ""),
+  get: () => (selectedWork.value ? (quotes[selectedWork.value.key] ?? "") : ""),
   set: (value: string) => {
     const work = selectedWork.value;
     if (!work) return;
@@ -251,8 +260,7 @@ function persistResolution(key: string, resolution: TicketWorkResolution) {
 /** 按标题搜索作品并匹配同名、同类型的封面与作者。 */
 function resolveWork(work: TicketWork): Promise<TicketWorkResolution> {
   const cached = resolutions[work.key];
-  if (cached && (cached.cover || cached.author))
-    return Promise.resolve(cached);
+  if (cached && (cached.cover || cached.author)) return Promise.resolve(cached);
   if (attempted.has(work.key)) return Promise.resolve({});
   const pending = inflight.get(work.key);
   if (pending) return pending;
@@ -307,15 +315,18 @@ function loadCover(url?: string) {
   return request;
 }
 
-const totalTickets = computed(() =>
-  works.value.reduce((sum, work) => sum + work.totalTickets, 0),
-);
 const selectedWork = computed(
-  () => works.value.find((work) => work.key === selectedKey.value) ?? works.value[0],
+  () =>
+    works.value.find((work) => work.key === selectedKey.value) ??
+    works.value[0],
 );
 const previewLabel = computed(() =>
   selectedWork.value ? `${selectedWork.value.title} 月票纪念票` : "月票纪念票",
 );
+
+function formatPickerDate(date: string) {
+  return date.replace(/-/g, ".");
+}
 
 function coverOptionsFor(work: TicketWork): NovelCoverOption[] {
   const resolution = resolutions[work.key];
@@ -580,7 +591,9 @@ async function saveTicket() {
       filters: [{ name: "PNG 图片", extensions: ["png"] }],
     });
     if (!target) return;
-    const path = target.toLowerCase().endsWith(".png") ? target : `${target}.png`;
+    const path = target.toLowerCase().endsWith(".png")
+      ? target
+      : `${target}.png`;
     await invoke("write_ticket_image", { path, data: dataUrl });
     showToast(side === "back" ? "纪念票背面已保存" : "纪念票已保存", "success");
   } catch (err) {
@@ -612,7 +625,9 @@ watch(
     () => auth.accountProfile.value?.nickName,
     () => activeCoverUrl.value,
     () =>
-      selectedWork.value ? resolutions[selectedWork.value.key]?.author : undefined,
+      selectedWork.value
+        ? resolutions[selectedWork.value.key]?.author
+        : undefined,
     () => activeQuote.value,
     () => previewOrientation.value,
     () => cardOptions.style,
@@ -640,15 +655,9 @@ watch(
   <main class="ticket-page">
     <header class="ticket-topbar">
       <div class="topbar-inner">
-        <button class="back-button" title="返回" @click="workspace.back()">
-          <ChevronLeft :size="20" /><span>返回</span>
-        </button>
+        <BackButton iconOnly title="返回" @click="workspace.back()" />
         <div class="topbar-title">
           <h1>月票纪念册</h1>
-          <p v-if="works.length" class="topbar-stats">
-            <span><strong>{{ totalTickets }}</strong> 张月票</span>
-            <span><strong>{{ works.length }}</strong> 部作品</span>
-          </p>
         </div>
         <button
           class="refresh-button"
@@ -725,14 +734,21 @@ watch(
               v-else-if="selectedWork.mediaType === 'novel'"
               :size="18"
             />
-            <Headphones v-else-if="selectedWork.mediaType === 'audio'" :size="18" />
+            <Headphones
+              v-else-if="selectedWork.mediaType === 'audio'"
+              :size="18"
+            />
             <ImageIcon v-else :size="18" />
           </span>
           <span class="bar-copy">
             <strong>{{ selectedWork.title }}</strong>
             <span class="bar-meta">
-              <span>{{ selectedWork.totalTickets }} 张</span>
-              <span>{{ formatTicketMonth(selectedWork.lastDate.slice(0, 7)) }}</span>
+              <span class="bar-tickets"
+                >{{ selectedWork.totalTickets }} 张月票</span
+              >
+              <span class="bar-date">{{
+                formatPickerDate(selectedWork.firstDate)
+              }}</span>
             </span>
           </span>
           <span class="bar-action">切换<ChevronRight :size="15" /></span>
@@ -793,7 +809,10 @@ watch(
         </div>
 
         <div class="control-panel">
-          <div v-if="selectedCoverOptions.length > 1" class="control-row covers">
+          <div
+            v-if="selectedCoverOptions.length > 1"
+            class="control-row covers"
+          >
             <span class="control-label">封面</span>
             <div class="cover-options" role="radiogroup" aria-label="封面">
               <button
@@ -857,7 +876,16 @@ watch(
                 :style="{ background: color.swatch }"
                 :class="{
                   active: cardOptions.color === color.id,
-                  light: ['leaf', 'orange', 'tangerine', 'cyan', 'jade', 'blossom', 'sky', 'paper'].includes(color.id),
+                  light: [
+                    'leaf',
+                    'orange',
+                    'tangerine',
+                    'cyan',
+                    'jade',
+                    'blossom',
+                    'sky',
+                    'paper',
+                  ].includes(color.id),
                 }"
                 @click="setColor(color.id)"
               >
@@ -895,52 +923,63 @@ watch(
       <section v-if="pickerOpen" class="picker-page" aria-label="选择作品">
         <header class="picker-topbar">
           <div class="picker-topbar-inner">
-            <button
-              type="button"
-              class="picker-back"
-              title="返回"
-              @click="pickerOpen = false"
-            >
-              <ChevronLeft :size="20" />
-            </button>
+            <BackButton iconOnly title="返回" @click="pickerOpen = false" />
             <div class="picker-title">
               <h1>选择作品</h1>
-              <span>{{ works.length }} 部</span>
+              <span class="picker-count">{{ works.length }} 部</span>
             </div>
           </div>
         </header>
-        <div class="picker-grid">
+        <div class="picker-list">
           <button
             v-for="work in works"
             :key="work.key"
             type="button"
             class="work-card"
             :class="{ active: work.key === selectedWork?.key }"
+            :aria-pressed="work.key === selectedWork?.key"
             @click="chooseWork(work)"
           >
-            <span class="work-card-cover">
-              <img
-                v-if="resolutions[work.key]?.cover"
-                :src="resolutions[work.key]?.cover"
-                alt=""
-                loading="lazy"
-              />
-              <BookOpen v-else-if="work.mediaType === 'novel'" :size="24" />
-              <Headphones v-else-if="work.mediaType === 'audio'" :size="24" />
-              <ImageIcon v-else :size="24" />
+            <span class="work-card-main">
+              <span class="work-card-cover">
+                <img
+                  v-if="resolutions[work.key]?.cover"
+                  :src="resolutions[work.key]?.cover"
+                  alt=""
+                  loading="lazy"
+                />
+                <BookOpen v-else-if="work.mediaType === 'novel'" :size="22" />
+                <Headphones
+                  v-else-if="work.mediaType === 'audio'"
+                  :size="22"
+                />
+                <ImageIcon v-else :size="22" />
+              </span>
+              <span class="work-card-copy">
+                <strong class="work-card-title">{{ work.title }}</strong>
+                <span class="work-card-date">
+                  <Calendar :size="12" aria-hidden="true" />
+                  <time :datetime="work.firstDate">{{
+                    formatPickerDate(work.firstDate)
+                  }}</time>
+                </span>
+              </span>
+            </span>
+            <span
+              class="work-card-stub"
+              :aria-label="`共投 ${work.totalTickets} 张月票`"
+            >
               <span
                 v-if="work.key === selectedWork?.key"
                 class="work-card-check"
                 aria-hidden="true"
               >
-                <Check :size="14" />
+                <Check :size="11" />
               </span>
-            </span>
-            <span class="work-card-copy">
-              <strong>{{ work.title }}</strong>
-              <span class="work-card-meta">
-                <span>{{ work.totalTickets }} 张</span>
-                <span>{{ formatTicketMonth(work.lastDate.slice(0, 7)) }}</span>
+              <strong class="work-card-tickets">{{ work.totalTickets }}</strong>
+              <span class="work-card-unit">
+                <Ticket :size="12" aria-hidden="true" />
+                <span>张</span>
               </span>
             </span>
           </button>
@@ -969,18 +1008,7 @@ watch(
   flex-direction: column;
   overflow: hidden;
   color: #4d3f37;
-  background:
-    radial-gradient(
-      circle at 91% 2%,
-      rgba(226, 148, 100, 0.16),
-      transparent 31%
-    ),
-    radial-gradient(
-      circle at 18% 88%,
-      rgba(238, 184, 151, 0.12),
-      transparent 28%
-    ),
-    linear-gradient(150deg, #fdf3ed 0%, #faece4 55%, #f9eee8 100%);
+  background: var(--background-color);
 }
 .ticket-topbar {
   position: relative;
@@ -998,29 +1026,6 @@ watch(
   gap: 14px;
   margin: 0 auto;
 }
-.back-button {
-  display: inline-flex;
-  min-height: 38px;
-  flex: none;
-  align-items: center;
-  gap: 3px;
-  padding: 0 13px 0 8px;
-  border: 1px solid #e8d9ce;
-  border-radius: 12px;
-  color: #735f54;
-  background: rgba(255, 253, 250, 0.86);
-  font: inherit;
-  font-size: 12px;
-  transition:
-    border-color 160ms ease,
-    color 160ms ease,
-    background-color 160ms ease;
-}
-.back-button:hover {
-  border-color: #ddb29c;
-  color: #a9573c;
-  background: #fffaf6;
-}
 .topbar-title {
   display: flex;
   flex: 1;
@@ -1037,22 +1042,6 @@ watch(
     sans-serif;
   white-space: nowrap;
 }
-.topbar-stats {
-  display: flex;
-  gap: 12px;
-  margin: 0;
-  color: #9a8377;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.topbar-stats strong {
-  margin-right: 2px;
-  color: #7c5143;
-  font:
-    600 14px KaTongFont,
-    "Microsoft YaHei",
-    sans-serif;
-}
 .refresh-button {
   display: grid;
   width: 36px;
@@ -1061,7 +1050,7 @@ watch(
   border: 1px solid #e8d9ce;
   border-radius: 12px;
   color: #8d6c60;
-  background: rgba(255, 253, 250, 0.86);
+  background: none;
   place-items: center;
   transition:
     border-color 160ms ease,
@@ -1549,15 +1538,12 @@ watch(
   cursor: default;
   opacity: 0.68;
 }
-.back-button:focus-visible,
 .refresh-button:focus-visible,
 .album-item:focus-visible,
 .segmented button:focus-visible,
 .swatches button:focus-visible,
 .cover-options button:focus-visible,
 .mobile-work-bar:focus-visible,
-.picker-back:focus-visible,
-.work-card:focus-visible,
 .save-button:focus-visible {
   outline: 2px solid var(--theme-color);
   outline-offset: 2px;
@@ -1568,155 +1554,253 @@ watch(
   z-index: 80;
   display: flex;
   flex-direction: column;
-  color: #4d3f37;
-  background:
-    radial-gradient(
-      circle at 91% 2%,
-      rgba(226, 148, 100, 0.16),
-      transparent 31%
-    ),
-    linear-gradient(150deg, #fdf3ed 0%, #faece4 55%, #f9eee8 100%);
+  color: var(--gray-12);
+  background: var(--background-color);
 }
 .picker-topbar {
   flex: none;
   border-bottom: 1px solid rgba(230, 216, 205, 0.78);
-  background: rgba(253, 246, 241, 0.9);
+  background: rgba(253, 246, 241, 0.88);
   backdrop-filter: blur(18px);
 }
 .picker-topbar-inner {
   display: flex;
-  width: min(720px, 100%);
-  min-height: 58px;
+  width: min(640px, 100%);
+  min-height: 59px;
   align-items: center;
   gap: 10px;
   margin: 0 auto;
   padding: calc(5px + env(safe-area-inset-top)) 14px 9px;
   box-sizing: border-box;
 }
-.picker-back {
-  display: grid;
-  width: 40px;
-  height: 40px;
-  flex: none;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  color: #574a41;
-  background: #f5f3f0;
-  place-items: center;
-}
 .picker-title {
   display: flex;
   min-width: 0;
   flex: 1;
   align-items: baseline;
+  justify-content: space-between;
   gap: 10px;
 }
 .picker-title h1 {
   margin: 0;
   color: #5c493f;
   font:
-    18px KaTongFont,
+    20px KaTongFont,
     "Microsoft YaHei",
     sans-serif;
   white-space: nowrap;
 }
-.picker-title span {
-  color: #9a8377;
+.picker-count {
+  color: var(--gray-11);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.picker-grid {
-  display: grid;
-  width: min(720px, 100%);
+.picker-list {
+  display: flex;
+  width: min(640px, 100%);
   flex: 1;
   min-height: 0;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  align-content: start;
+  flex-direction: column;
+  gap: 12px;
   margin: 0 auto;
-  padding: 14px 14px calc(26px + env(safe-area-inset-bottom));
+  padding: 14px 14px calc(30px + env(safe-area-inset-bottom));
   overflow-y: auto;
+  overscroll-behavior: contain;
   box-sizing: border-box;
 }
 .work-card {
+  position: relative;
   display: flex;
+  width: 100%;
   min-width: 0;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 8px 10px;
-  border: 1px solid rgba(230, 214, 201, 0.78);
-  border-radius: 16px;
+  flex: none;
+  align-items: stretch;
+  padding: 0;
+  border: 1px solid rgba(137, 76, 55, 0.14);
+  border-radius: 18px;
   color: inherit;
-  background: rgba(255, 252, 248, 0.8);
-  box-shadow: 0 8px 20px -16px rgba(94, 62, 44, 0.35);
+  background: var(--paper);
+  box-shadow: 0 10px 22px -14px rgba(137, 76, 55, 0.22);
   text-align: left;
   transition:
-    border-color 160ms ease,
-    background-color 160ms ease,
-    box-shadow 160ms ease;
+    transform var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
 }
 .work-card:hover {
-  background: rgba(255, 255, 255, 0.92);
+  transform: translateY(-1px);
+  border-color: rgba(226, 148, 100, 0.48);
+  box-shadow: 0 14px 26px -14px rgba(137, 76, 55, 0.28);
+}
+.work-card:active {
+  transform: scale(0.985);
+}
+.work-card:focus-visible {
+  outline: 2px solid var(--brand-9);
+  outline-offset: 2px;
 }
 .work-card.active {
-  border-color: #efcfbf;
-  background: #fff8f3;
-  box-shadow: 0 10px 20px -14px rgba(137, 76, 55, 0.45);
+  border-color: var(--brand-9);
+  background: linear-gradient(to right, var(--gray-1) 50%, var(--brand-9) 50%);
+  box-shadow: 0 14px 26px -14px rgba(201, 111, 72, 0.36);
+}
+.work-card-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 10px;
+  border-radius: 17px 0 0 17px;
+  background: var(--paper);
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+.work-card.active .work-card-main {
+  background: var(--gray-1);
 }
 .work-card-cover {
-  position: relative;
   display: grid;
-  width: 100%;
-  aspect-ratio: 4 / 5;
+  width: 58px;
+  height: 78px;
+  flex: none;
   overflow: hidden;
-  border-radius: 10px;
-  color: #a88779;
-  background: linear-gradient(160deg, #efe1d9, #e5d2c7);
-  box-shadow: inset 0 0 0 1px rgba(120, 80, 60, 0.06);
+  border-radius: var(--radius-sm);
+  color: var(--gray-11);
+  background: linear-gradient(155deg, var(--gray-3), var(--gray-5));
+  box-shadow:
+    0 6px 14px -8px rgba(67, 48, 43, 0.42),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.25);
   place-items: center;
 }
 .work-card-cover img {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: contain;
-}
-.work-card-check {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  display: grid;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  color: #fff;
-  background: var(--theme-color);
-  box-shadow: 0 3px 8px rgba(120, 60, 40, 0.35);
-  place-items: center;
+  object-fit: cover;
 }
 .work-card-copy {
   display: flex;
+  flex: 1;
   min-width: 0;
+  min-height: 78px;
   flex-direction: column;
-  gap: 4px;
-  padding: 0 2px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
 }
-.work-card-copy strong {
+.work-card-title {
   display: -webkit-box;
   overflow: hidden;
-  color: #5e433b;
-  font-size: 14px;
+  color: var(--gray-12);
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.38;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+  transition: color var(--duration-fast) var(--ease-out);
 }
-.work-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  color: #a1887c;
+.work-card.active .work-card-title {
+  color: var(--brand-11);
+}
+.work-card-date {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--gray-12);
+  background: var(--gray-3);
   font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+.work-card-date svg {
+  flex: none;
+  color: var(--brand-10);
+}
+.work-card.active .work-card-date {
+  color: var(--brand-11);
+  background: var(--brand-3);
+}
+.work-card-stub {
+  position: relative;
+  display: flex;
+  width: 84px;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 10px 8px;
+  border-left: 1px solid rgba(137, 76, 55, 0.08);
+  border-radius: 0 17px 17px 0;
+  background: var(--brand-2);
+  white-space: nowrap;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+.work-card-check {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  display: grid;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.24);
+  place-items: center;
+  animation: picker-check-in 240ms
+    linear(0, 0.56 18%, 0.9 38%, 1.04 62%, 0.995 82%, 1) both;
+}
+.work-card-tickets {
+  color: var(--brand-11);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.work-card-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--gray-11);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+.work-card-unit svg {
+  flex: none;
+  color: var(--brand-9);
+}
+.work-card.active .work-card-stub {
+  border-left-color: transparent;
+  background: var(--brand-9);
+}
+.work-card.active .work-card-tickets {
+  color: #fff;
+}
+.work-card.active .work-card-unit,
+.work-card.active .work-card-unit svg {
+  color: rgba(255, 255, 255, 0.92);
+}
+@keyframes picker-check-in {
+  from {
+    opacity: 0;
+    transform: scale(0.7);
+  }
 }
 .picker-enter-active {
   transition:
@@ -1766,33 +1850,15 @@ watch(
     gap: 10px;
     padding: calc(5px + env(safe-area-inset-top)) 14px 9px;
   }
-  .back-button {
-    width: 40px;
-    height: 40px;
-    min-height: 40px;
-    justify-content: center;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    color: #574a41;
-    background: #f5f3f0;
-  }
-  .back-button span {
-    display: none;
-  }
   .topbar-title {
     align-items: baseline;
     gap: 10px;
-  }
-  .topbar-stats {
-    gap: 8px;
   }
   .refresh-button {
     width: 38px;
     height: 38px;
     border: 0;
     border-radius: 50%;
-    background: #f5f3f0;
   }
   .ticket-layout {
     display: flex;
@@ -1861,9 +1927,18 @@ watch(
   }
   .bar-meta {
     display: flex;
-    gap: 8px;
-    color: #a1887c;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .bar-tickets {
+    color: var(--brand-11);
+    font-weight: 600;
+  }
+  .bar-date {
+    color: var(--gray-11);
   }
   .bar-action {
     display: inline-flex;
@@ -1933,7 +2008,6 @@ watch(
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .back-button,
   .refresh-button,
   .album-item,
   .segmented button,
@@ -1945,10 +2019,17 @@ watch(
   .quote-input,
   .mobile-work-bar,
   .work-card,
+  .work-card-main,
+  .work-card-title,
+  .work-card-date,
+  .work-card-stub,
   .save-button,
   .picker-enter-active,
   .picker-leave-active {
     transition: none;
+  }
+  .work-card-check {
+    animation: none;
   }
 }
 </style>

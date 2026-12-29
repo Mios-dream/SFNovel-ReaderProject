@@ -89,10 +89,7 @@ function handlePointerDown(event: PointerEvent) {
 }
 
 function handleFocusOut(event: FocusEvent) {
-  if (
-    open.value &&
-    !root.value?.contains(event.relatedTarget as Node | null)
-  ) {
+  if (open.value && !root.value?.contains(event.relatedTarget as Node | null)) {
     closeMenu();
   }
 }
@@ -171,7 +168,7 @@ onBeforeUnmount(() =>
   border: 1px solid #efcfbf;
   border-radius: 10px;
   padding: 0 11px;
-  color: #624740;
+  color: var(--brand-11);
   background: #fffaf7;
   font-size: 13px;
   text-align: left;
@@ -191,7 +188,7 @@ onBeforeUnmount(() =>
 }
 .choice-chevron {
   flex: 0 0 auto;
-  color: #a17367;
+  color: var(--brand-11);
   transition: transform 160ms ease;
 }
 .choice-trigger[aria-expanded="true"] .choice-chevron {
@@ -220,7 +217,7 @@ onBeforeUnmount(() =>
   border: 0;
   border-radius: 8px;
   padding: 0 8px;
-  color: #69453d;
+  color: var(--brand-11);
   background: transparent;
   font-size: 13px;
   text-align: left;

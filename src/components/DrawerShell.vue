@@ -11,6 +11,7 @@
 import { useId, type ComponentPublicInstance } from "vue";
 import { X } from "@lucide/vue";
 import ModalShell from "./ModalShell.vue";
+import IconButton from "./ui/IconButton.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -56,15 +57,14 @@ function setBody(element: Element | ComponentPublicInstance | null) {
         </div>
         <div class="drawer-actions">
           <slot name="actions" />
-          <button
+          <IconButton
             class="drawer-close"
-            type="button"
-            title="关闭"
-            aria-label="关闭"
+            label="关闭"
+            size="sm"
             @click="emit('close')"
           >
-            <X :size="18" />
-          </button>
+            <X :size="16" />
+          </IconButton>
         </div>
       </header>
       <div
@@ -177,28 +177,6 @@ function setBody(element: Element | ComponentPublicInstance | null) {
   flex: 0 0 auto;
   align-items: center;
   gap: 10px;
-}
-.drawer-close {
-  display: inline-flex;
-  width: 34px;
-  height: 34px;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 50%;
-  color: #79695e;
-  background: #f4eee4;
-  transition:
-    color 150ms ease,
-    background-color 150ms ease,
-    transform 150ms ease;
-}
-.drawer-close:hover {
-  color: #fff;
-  background: var(--theme-color);
-}
-.drawer-close:active {
-  transform: scale(0.94);
 }
 
 .drawer-body {

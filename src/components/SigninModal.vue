@@ -5,12 +5,11 @@ import {
   Gift,
   LoaderCircle,
   Ticket,
-  X,
 } from "@lucide/vue";
 import { computed, watch } from "vue";
 import { useSignin } from "../desk";
 import type { SigninPrize, SigninReward, SigninWeekItem } from "../types";
-import ModalShell from "./ModalShell.vue";
+import DialogShell from "./DialogShell.vue";
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: [] }>();
@@ -115,24 +114,9 @@ watch(
 </script>
 
 <template>
-  <ModalShell :open="open" @close="emit('close')">
-    <section
-      class="modal glass"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="signin-title"
-    >
-      <header class="modal-header">
-        <div class="title-block">
-          <span class="modal-icon"><CalendarCheck2 :size="22" /></span>
-          <h2 id="signin-title">签到</h2>
-        </div>
-        <button class="icon-button" title="关闭" @click="emit('close')">
-          <X :size="20" />
-        </button>
-      </header>
+  <DialogShell :open="open" width="lg" title="签到" @close="emit('close')">
+    <template #icon><CalendarCheck2 :size="20" /></template>
 
-      <div class="modal-body">
         <div v-if="!overview" class="state-card" :aria-busy="loading">
           <LoaderCircle v-if="loading" class="spin" :size="22" />
           <CalendarCheck2 v-else :size="22" />
@@ -275,71 +259,10 @@ watch(
             <p v-else class="empty-rewards">暂无连签奖励</p>
           </section>
         </section>
-      </div>
-    </section>
-  </ModalShell>
+  </DialogShell>
 </template>
 
 <style scoped>
-.modal {
-  display: flex;
-  width: min(720px, 100%);
-  max-height: min(880px, calc(100dvh - 36px));
-  flex-direction: column;
-  overflow: hidden;
-  border-radius: 24px;
-}
-.modal-header {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 22px 22px 0;
-}
-.title-block {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.title-block h2 {
-  margin: 0;
-  font-size: 20px;
-  line-height: 1.25;
-}
-.modal-icon {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  flex: 0 0 auto;
-  border-radius: 14px;
-  color: #fff;
-  background: var(--theme-color);
-  box-shadow: 0 8px 18px #d9825440;
-  place-items: center;
-}
-.icon-button {
-  display: grid;
-  width: 38px;
-  height: 38px;
-  border: 0;
-  border-radius: 12px;
-  color: #9a7569;
-  background: transparent;
-  transition:
-    color 160ms ease,
-    background 160ms ease;
-  place-items: center;
-}
-.icon-button:hover {
-  color: var(--theme-color-dark);
-  background: #fbe9df;
-}
-.modal-body {
-  min-height: 0;
-  padding: 16px 22px 22px;
-  overflow-y: auto;
-}
 .state-card {
   display: flex;
   min-height: 180px;
@@ -700,16 +623,6 @@ watch(
   font-size: 12px;
 }
 @media (max-width: 680px) {
-  .modal {
-    max-height: calc(100dvh - 20px);
-    border-radius: 20px;
-  }
-  .modal-header {
-    padding: 18px 16px 0;
-  }
-  .modal-body {
-    padding: 12px 12px 16px;
-  }
   .signin-card,
   .state-card {
     border-radius: 18px;
@@ -753,7 +666,6 @@ watch(
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .icon-button,
   .sign-button,
   .claim-button,
   .day-card,

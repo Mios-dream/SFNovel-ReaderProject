@@ -23,6 +23,7 @@ import {
   SunMoon,
 } from "@lucide/vue";
 import { useRouter } from "vue-router";
+import BackButton from "../components/ui/BackButton.vue";
 import {
   usePagedReader,
   type ReaderChapterPart,
@@ -1290,15 +1291,11 @@ onBeforeUnmount(() => {
     :class="{ 'reader-dark': isDark }"
     :style="readerThemeVars"
   >
-    <button
+    <BackButton
       class="reader-state-back"
-      type="button"
       title="返回书籍详情"
-      aria-label="返回书籍详情"
       @click="goBack"
-    >
-      <ChevronLeft :size="19" /><span>返回</span>
-    </button>
+    />
     <LoaderCircle
       v-if="chapterLoading || onlineLoading"
       class="spin"
@@ -1676,23 +1673,6 @@ onBeforeUnmount(() => {
   z-index: 32;
   top: max(12px, env(safe-area-inset-top));
   left: 14px;
-  display: inline-flex;
-  min-height: 40px;
-  align-items: center;
-  gap: 4px;
-  padding: 0 11px 0 7px;
-  border: 1px solid rgba(224, 176, 154, 0.7);
-  border-radius: 999px;
-  color: var(--theme-color-dark);
-  background: rgba(255, 250, 247, 0.94);
-  box-shadow: 0 7px 20px rgba(137, 76, 55, 0.12);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.reader-state-back:hover {
-  color: #fff;
-  background: var(--theme-color);
 }
 .reader-state strong {
   font-size: 16px;
@@ -1788,14 +1768,18 @@ onBeforeUnmount(() => {
   color: #b5b3ad;
 }
 .reader-state.reader-dark .reader-state-back {
-  border-color: #3b3a37;
   color: #d5d3cc;
   background: rgba(34, 34, 33, 0.94);
-  box-shadow: 0 7px 20px rgba(0, 0, 0, 0.36);
+  box-shadow:
+    inset 0 0 0 1px #3b3a37,
+    0 7px 20px rgba(0, 0, 0, 0.36);
 }
 .reader-state.reader-dark .reader-state-back:hover {
   color: #191918;
   background: #eb9f73;
+  box-shadow:
+    inset 0 0 0 1px #eb9f73,
+    0 7px 20px rgba(0, 0, 0, 0.36);
 }
 .directory-chapter.dark {
   border-top-color: #2a2a28;

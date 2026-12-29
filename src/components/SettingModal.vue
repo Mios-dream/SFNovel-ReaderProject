@@ -25,6 +25,8 @@ import {
 import { useToast } from "../composables/useToast";
 import ModalShell from "./ModalShell.vue";
 import SettingSelect from "./SettingSelect.vue";
+import IconButton from "./ui/IconButton.vue";
+import UiButton from "./ui/UiButton.vue";
 
 const props = defineProps<{
   open: boolean;
@@ -200,14 +202,15 @@ function updateActionLabel() {
 <template>
   <ModalShell :open="open" align="sheet" @close="close">
     <section class="modal glass settings-modal">
-      <button
+      <IconButton
         class="close-button"
-        title="关闭"
+        label="关闭"
+        size="sm"
         :disabled="saving"
         @click="emit('close')"
       >
-        <X :size="20" />
-      </button>
+        <X :size="16" />
+      </IconButton>
       <header class="settings-header">
         <span class="modal-icon"><Settings2 :size="22" /></span>
         <h2>设置</h2>
@@ -366,10 +369,9 @@ function updateActionLabel() {
                 <strong>构建字典</strong>
                 <small>当前已收录 {{ dictionarySize }} 个字符映射</small>
               </div>
-              <button
-                class="secondary-button"
+              <UiButton
+                class="row-action"
                 :disabled="dictionaryUpdating"
-                type="button"
                 @click="emit('updateDictionary', dictionaryChapterDraft)"
               >
                 <LoaderCircle
@@ -379,7 +381,7 @@ function updateActionLabel() {
                 />
                 <RefreshCw v-else :size="16" />
                 {{ dictionaryUpdating ? "正在比对" : "更新字典" }}
-              </button>
+              </UiButton>
             </div>
           </section>
           <section v-if="!isAndroid" class="settings-group">
@@ -473,14 +475,13 @@ function updateActionLabel() {
                 <strong>阅读进度</strong>
                 <small>已记录 {{ cacheSummary.readingProgressCount }} 本</small>
               </div>
-              <button
-                class="secondary-button"
+              <UiButton
+                class="row-action"
                 :disabled="cacheSummary.readingProgressCount === 0"
-                type="button"
                 @click="handleClearReadingProgress"
               >
                 <Trash2 :size="15" />清除
-              </button>
+              </UiButton>
             </div>
 
             <div class="setting-row">
@@ -491,14 +492,13 @@ function updateActionLabel() {
                   {{ formatCacheSize(cacheSummary.totalBytes) }}</small
                 >
               </div>
-              <button
-                class="secondary-button"
+              <UiButton
+                class="row-action"
                 :disabled="cacheSummary.totalBytes === 0"
-                type="button"
                 @click="handleClearAllCaches"
               >
                 <Trash2 :size="15" />清除
-              </button>
+              </UiButton>
             </div>
           </section>
 
@@ -532,10 +532,9 @@ function updateActionLabel() {
                 <strong>应用更新</strong>
                 <small v-if="updateHint()">{{ updateHint() }}</small>
               </div>
-              <button
-                class="secondary-button"
+              <UiButton
+                class="row-action"
                 :disabled="updateStatus === 'checking'"
-                type="button"
                 @click="handleUpdateAction"
               >
                 <LoaderCircle
@@ -546,7 +545,7 @@ function updateActionLabel() {
                 <Download v-else-if="updateStatus === 'available'" :size="16" />
                 <RefreshCw v-else :size="16" />
                 {{ updateActionLabel() }}
-              </button>
+              </UiButton>
             </div>
           </section>
         </div>
@@ -555,11 +554,16 @@ function updateActionLabel() {
           <button class="reset-button" type="button" @click="resetDraft">
             <RotateCcw :size="16" />重设
           </button>
-          <button class="primary-button" :disabled="saving" type="submit">
+          <UiButton
+            class="save-button"
+            variant="primary"
+            type="submit"
+            :disabled="saving"
+          >
             <LoaderCircle v-if="saving" class="spin" :size="17" />
             <Save v-else :size="17" />
             {{ saving ? "正在保存" : "保存" }}
-          </button>
+          </UiButton>
         </footer>
       </form>
     </section>
@@ -591,9 +595,9 @@ function updateActionLabel() {
   padding-right: 48px;
 }
 .modal h2 {
-  color: #69453d;
+  color: var(--gray-12);
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
-  font-size: 23px;
+  font-size: 20px;
   margin: 0;
 }
 .settings-header p {
@@ -606,33 +610,16 @@ function updateActionLabel() {
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
-  border-radius: 13px;
-  color: var(--theme-color-dark);
-  background: #ffe5d5;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  color: var(--brand-10);
+  background: var(--brand-4);
 }
 .close-button {
   position: absolute;
   top: 16px;
   right: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  border: 0;
-  border-radius: 13px;
-  color: #a17367;
-  background: rgba(255, 255, 255, 0.7);
-}
-.close-button:hover {
-  color: var(--theme-color-dark);
-  background: #fff0e7;
-}
-.close-button:disabled {
-  cursor: wait;
-  opacity: 0.7;
 }
 .settings-form {
   display: flex;
@@ -784,46 +771,11 @@ input[type="checkbox"] {
 .toggle-control input:checked + .toggle::after {
   transform: translateX(18px);
 }
-.primary-button,
-.secondary-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 42px;
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 600;
-  transition: 0.2s;
-}
-.primary-button {
-  min-width: 126px;
-  border: 0;
-  padding: 0 16px;
-  color: #fff;
-  background: var(--theme-color);
-  box-shadow: 0 7px 12px #e2946440;
-}
-.primary-button:hover {
-  background: var(--theme-color-dark);
-  transform: translateY(-1px);
-}
-.primary-button:disabled,
-.secondary-button:disabled {
-  cursor: wait;
-  opacity: 0.7;
-}
-.secondary-button {
+.row-action {
   flex: 0 0 auto;
-  border: 1px solid #e7bda9;
-  padding: 0 13px;
-  color: #8d5948;
-  background: #fffaf7;
 }
-.secondary-button:hover:not(:disabled) {
-  border-color: var(--theme-color);
-  color: var(--theme-color-dark);
-  background: #fff0e7;
+.save-button {
+  min-width: 126px;
 }
 .permission-button {
   flex: 0 0 auto;
@@ -920,9 +872,6 @@ input[type="checkbox"] {
   .close-button {
     top: 13px;
     right: 13px;
-    width: 36px;
-    height: 36px;
-    border-radius: 11px;
   }
   .settings-form {
     margin-top: 16px;
@@ -1002,11 +951,6 @@ input[type="checkbox"] {
   .toggle-control input:checked + .toggle::after {
     transform: translateX(17px);
   }
-  .secondary-button {
-    min-height: 36px;
-    padding: 0 10px;
-    font-size: 12px;
-  }
   .permission-button {
     min-width: 72px;
     min-height: 32px;
@@ -1023,10 +967,9 @@ input[type="checkbox"] {
     min-height: 40px;
     padding: 0 14px;
   }
-  .primary-button {
+  .save-button {
     flex: 0 0 auto;
     min-width: 96px;
-    min-height: 40px;
   }
 }
 </style>

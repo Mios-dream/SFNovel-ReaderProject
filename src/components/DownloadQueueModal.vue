@@ -10,7 +10,7 @@ import {
   X,
 } from "@lucide/vue";
 import type { Job } from "../types";
-import ModalShell from "./ModalShell.vue";
+import DialogShell from "./DialogShell.vue";
 
 defineProps<{ open: boolean; jobs: Job[] }>();
 // 弹窗只派发任务操作事件，任务状态由父级 composable 统一更新。
@@ -23,117 +23,57 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <ModalShell :open="open" @close="emit('close')">
-    <section class="modal glass queue-modal">
-      <button class="close-button" title="关闭" @click="emit('close')">
-        <X :size="20" /></button
-      ><span class="modal-icon"><CloudDownload :size="22" /></span>
-      <h2>下载列表</h2>
-      <p>进行中的任务可以暂停或继续，已完成或失败的任务可以删除。</p>
-      <div v-if="!jobs.length" class="queue-empty">
-        <CloudDownload :size="29" />
-        <p>暂无下载任务</p>
-      </div>
-      <div v-else class="job-list">
-        <article v-for="job in jobs" :key="job.id" class="job">
-          <div class="job-row">
-            <span :class="['job-status', job.status]"
-              ><CheckCircle2 v-if="job.status === 'done'" :size="17" /><X
-                v-else-if="job.status === 'error' || job.status === 'cancelled'"
-                :size="17" /><LoaderCircle
-                v-else
-                class="spin"
-                :size="17" /></span
-            ><strong>{{ job.title }}</strong
-            ><button
-              v-if="job.status === 'downloading' || job.status === 'queued'"
-              class="cancel-button"
-              title="暂停下载"
-              @click="emit('pause', job)"
-            >
-              <Pause :size="14" /></button
-            ><button
-              v-if="job.status === 'paused'"
-              class="cancel-button resume-button"
-              title="继续下载"
-              @click="emit('resume', job)"
-            >
-              <Play :size="14" /></button
-            ><button
-              class="cancel-button delete-job-button"
-              title="删除任务"
-              @click="emit('remove', job)"
-            >
-              <Trash2 :size="14" />
-            </button>
-          </div>
-          <p>{{ job.message }}</p>
-          <div
-            v-if="job.status !== 'error' && job.status !== 'cancelled'"
-            class="progress"
+  <DialogShell :open="open" width="lg" title="下载列表" @close="emit('close')">
+    <div v-if="!jobs.length" class="queue-empty">
+      <CloudDownload :size="29" />
+      <p>暂无下载任务</p>
+    </div>
+    <div v-else class="job-list">
+      <article v-for="job in jobs" :key="job.id" class="job">
+        <div class="job-row">
+          <span :class="['job-status', job.status]"
+            ><CheckCircle2 v-if="job.status === 'done'" :size="17" /><X
+              v-else-if="job.status === 'error' || job.status === 'cancelled'"
+              :size="17" /><LoaderCircle v-else class="spin" :size="17" /></span
+          ><strong>{{ job.title }}</strong
+          ><button
+            v-if="job.status === 'downloading' || job.status === 'queued'"
+            class="cancel-button"
+            title="暂停下载"
+            @click="emit('pause', job)"
           >
-            <i :style="{ width: `${job.progress}%` }"></i>
-          </div>
-          <a v-if="job.file" :href="job.file" target="_blank" class="open-file"
-            >打开文件 <ChevronRight :size="15"
-          /></a>
-        </article>
-      </div>
-    </section>
-  </ModalShell>
+            <Pause :size="14" /></button
+          ><button
+            v-if="job.status === 'paused'"
+            class="cancel-button resume-button"
+            title="继续下载"
+            @click="emit('resume', job)"
+          >
+            <Play :size="14" /></button
+          ><button
+            class="cancel-button delete-job-button"
+            title="删除任务"
+            @click="emit('remove', job)"
+          >
+            <Trash2 :size="14" />
+          </button>
+        </div>
+        <p>{{ job.message }}</p>
+        <div
+          v-if="job.status !== 'error' && job.status !== 'cancelled'"
+          class="progress"
+        >
+          <i :style="{ width: `${job.progress}%` }"></i>
+        </div>
+        <a v-if="job.file" :href="job.file" target="_blank" class="open-file"
+          >打开文件 <ChevronRight :size="15"
+        /></a>
+      </article>
+    </div>
+  </DialogShell>
 </template>
 
 <style scoped>
-.modal {
-  position: relative;
-  width: min(410px, 100%);
-  padding: 28px;
-  border-radius: 20px;
-}
-.queue-modal {
-  width: min(680px, 100%);
-  max-height: 90%;
-  overflow: auto;
-}
-.modal h2 {
-  margin: 15px 0 5px;
-  color: #69453d;
-  font-family: KaTongFont, "Microsoft YaHei", sans-serif;
-  font-size: 23px;
-}
-.modal > p {
-  margin: 0 0 18px;
-  color: #99766c;
-  font-size: 12px;
-  line-height: 1.7;
-}
-.modal-icon {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  border-radius: 13px;
-  color: var(--theme-color-dark);
-  background: #ffe5d5;
-  place-items: center;
-}
-.close-button {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  display: grid;
-  width: 40px;
-  height: 40px;
-  border: 0;
-  border-radius: 13px;
-  color: #a17367;
-  background: rgba(255, 255, 255, 0.7);
-  place-items: center;
-  transition: 0.2s;
-}
-.close-button:hover {
-  color: var(--theme-color-dark);
-  background: #fff0e7;
-}
 .queue-empty {
   margin: auto 0;
   color: #b28d82;

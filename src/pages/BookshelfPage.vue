@@ -11,6 +11,7 @@ import {
 } from "@lucide/vue";
 import NovelCard from "../components/NovelCard.vue";
 import PageFrame from "../components/PageFrame.vue";
+import IconButton from "../components/ui/IconButton.vue";
 
 import { useBookshelf, usePicker, useRemote } from "../desk";
 import { useBackLayer } from "../desk/backLayers";
@@ -19,7 +20,6 @@ import { formatMonthDay } from "../utils/format";
 const bookshelf = useBookshelf();
 const picker = usePicker();
 const remote = useRemote();
-
 
 const searchOpen = ref(false);
 const shelfQuery = ref("");
@@ -105,20 +105,19 @@ function jumpToPage(event: Event) {
           </h2>
         </div>
         <div class="shelf-actions">
-          <button
-            class="icon-button"
-            :class="{ active: searchOpen || normalizedQuery }"
-            title="搜索书架"
-            aria-label="搜索书架"
+          <IconButton
+            label="搜索书架"
+            variant="plain"
+            :active="Boolean(searchOpen || normalizedQuery)"
             aria-controls="bookshelf-search"
             :aria-expanded="searchOpen"
             @click="toggleSearch"
           >
             <Search :size="19" />
-          </button>
-          <button
-            class="icon-button"
-            title="刷新书架"
+          </IconButton>
+          <IconButton
+            label="刷新书架"
+            variant="plain"
             :disabled="bookshelf.bookshelfLoading.value"
             @click="bookshelf.refreshBookshelf()"
           >
@@ -126,7 +125,7 @@ function jumpToPage(event: Event) {
               :class="{ spin: bookshelf.bookshelfLoading.value }"
               :size="19"
             />
-          </button>
+          </IconButton>
         </div>
         <Transition name="search-pop">
           <div
@@ -158,7 +157,9 @@ function jumpToPage(event: Event) {
         </Transition>
       </section>
       <div
-        v-if="bookshelf.bookshelfLoading.value && !bookshelf.bookshelf.value.length"
+        v-if="
+          bookshelf.bookshelfLoading.value && !bookshelf.bookshelf.value.length
+        "
         class="empty-state"
       >
         <LoaderCircle class="spin" :size="28" />
@@ -202,13 +203,16 @@ function jumpToPage(event: Event) {
           class="pagination"
           aria-label="书架分页"
         >
-          <button
-            class="icon-button"
-            title="上一页"
+          <IconButton
+            label="上一页"
+            variant="plain"
+            size="sm"
             :disabled="bookshelf.bookshelfPage.value === 1"
-            @click="bookshelf.setBookshelfPage(bookshelf.bookshelfPage.value - 1)"
+            @click="
+              bookshelf.setBookshelfPage(bookshelf.bookshelfPage.value - 1)
+            "
           >
-            <ChevronLeft :size="18" /></button
+            <ChevronLeft :size="18" /></IconButton
           ><span class="page-status">第</span
           ><input
             class="page-jump"
@@ -224,16 +228,20 @@ function jumpToPage(event: Event) {
             @keydown.enter.prevent="jumpToPage"
           /><span class="page-status"
             >/ {{ bookshelf.bookshelfTotalPages.value }} 页</span
-          ><button
-            class="icon-button"
-            title="下一页"
+          ><IconButton
+            label="下一页"
+            variant="plain"
+            size="sm"
             :disabled="
-              bookshelf.bookshelfPage.value === bookshelf.bookshelfTotalPages.value
+              bookshelf.bookshelfPage.value ===
+              bookshelf.bookshelfTotalPages.value
             "
-            @click="bookshelf.setBookshelfPage(bookshelf.bookshelfPage.value + 1)"
+            @click="
+              bookshelf.setBookshelfPage(bookshelf.bookshelfPage.value + 1)
+            "
           >
             <ChevronRight :size="18" />
-          </button>
+          </IconButton>
         </nav>
       </template>
       <div v-else class="empty-state tall">
@@ -278,30 +286,6 @@ function jumpToPage(event: Event) {
   color: #69453d;
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 20px;
-}
-.icon-button {
-  display: grid;
-  width: 40px;
-  height: 40px;
-  border: 0;
-  border-radius: 13px;
-  color: #a17367;
-  background: rgba(255, 255, 255, 0.7);
-  place-items: center;
-  transition: 0.2s;
-}
-.icon-button:hover {
-  color: var(--theme-color-dark);
-  background: #fff0e7;
-}
-.icon-button:focus-visible {
-  outline: 2px solid var(--theme-color);
-  outline-offset: 2px;
-}
-.icon-button.active,
-.icon-button.active:hover {
-  color: #fff;
-  background: var(--theme-color);
 }
 .shelf-search {
   position: absolute;
@@ -381,6 +365,7 @@ function jumpToPage(event: Event) {
   opacity: 1;
   transform: translate(-50%, 0) scale(1);
 }
+
 .empty-state {
   display: grid;
   min-height: 195px;
@@ -437,14 +422,6 @@ function jumpToPage(event: Event) {
   margin: 22px 0 4px;
   color: #a27a6f;
   font-size: 12px;
-}
-.pagination .icon-button {
-  width: 32px;
-  height: 32px;
-}
-.pagination .icon-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
 }
 .page-jump {
   width: 48px;

@@ -11,7 +11,6 @@ import {
 import { useRouter } from "vue-router";
 import {
   ChevronRight,
-  ChevronLeft,
   Check,
   Headphones,
   ListMusic,
@@ -30,6 +29,7 @@ import {
 } from "@lucide/vue";
 import AudioPlayerDrawer from "../components/AudioPlayerDrawer.vue";
 import DrawerShell from "../components/DrawerShell.vue";
+import BackButton from "../components/ui/BackButton.vue";
 import { useVirtualRows } from "../composables/useVirtualRows";
 import { reportError, showToast } from "../composables/useToast";
 import { asRecord, readPreference, writePreference } from "../utils/preferences";
@@ -725,9 +725,13 @@ async function retryOnlineAudio(shouldPlay = true) {
     <div class="audio-backdrop" aria-hidden="true">
       <img v-if="cover" :src="cover" alt="" />
     </div>
-    <button class="back-button" @click="goBack">
-      <ChevronLeft :size="17" />
-    </button>
+    <BackButton
+      class="player-back"
+      variant="overlay"
+      icon-only
+      title="返回"
+      @click="goBack"
+    />
     <Transition name="drawer-backdrop">
       <div
         v-if="desktopSettingsOpen && !compactViewport"
@@ -1203,15 +1207,9 @@ async function retryOnlineAudio(shouldPlay = true) {
   opacity: 0.88;
   transform: scale(1.08);
 }
-.back-button {
+.player-back {
   position: relative;
   z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  border: 0;
-  font-size: 12px;
-  font-weight: 600;
 }
 .music-player {
   position: relative;
@@ -1826,17 +1824,8 @@ async function retryOnlineAudio(shouldPlay = true) {
     grid-column: 2;
     grid-row: 1;
   }
-  .back-button {
-    min-height: 40px;
-    width: fit-content;
+  .player-back {
     margin: 0 0 12px 4px;
-    padding: 0 13px 0 8px;
-    border: 1px solid rgba(255, 255, 255, 0.3);
-    border-radius: 11px;
-    color: rgba(255, 250, 247, 0.95);
-    background: rgba(57, 39, 40, 0.24);
-    box-shadow: 0 8px 20px rgba(32, 22, 29, 0.12);
-    backdrop-filter: blur(14px);
   }
   .player-main {
     width: min(680px, calc(100% - 40px));
@@ -1875,19 +1864,8 @@ async function retryOnlineAudio(shouldPlay = true) {
     position: fixed;
     inset: 0;
   }
-  .back-button {
-    display: flex;
-    height: 42px;
-    width: 42px;
-    justify-content: center;
-    align-items: center;
+  .player-back {
     margin: 0 0 10px;
-    padding: 8px 12px 8px 8px;
-    border: 1px solid rgba(255, 255, 255, 0.34);
-    border-radius: 50%;
-    color: #fff;
-    background: rgba(69, 40, 34, 0.22);
-    backdrop-filter: blur(13px);
   }
   .music-player {
     display: flex;

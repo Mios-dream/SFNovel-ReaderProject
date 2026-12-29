@@ -9,11 +9,11 @@ import {
   LoaderCircle,
   LogOut,
   Smartphone,
-  X,
 } from "@lucide/vue";
 import { computed, reactive, ref, watch } from "vue";
 import type { AuthStatus, CredentialKind } from "../types";
-import ModalShell from "./ModalShell.vue";
+import DialogShell from "./DialogShell.vue";
+import UiButton from "./ui/UiButton.vue";
 
 const props = defineProps<{
   open: boolean;
@@ -131,19 +131,19 @@ function submitPayload() {
 </script>
 
 <template>
-  <ModalShell :open="open" @close="emit('close')">
-    <section class="modal glass glass-flat">
-      <button class="close-button" title="关闭" @click="emit('close')">
-        <X :size="20" /></button
-      ><span class="modal-icon"><KeyRound :size="22" /></span>
-      <h2>SF 账号连接</h2>
-      <p>App 与网站登录彼此独立，可单独连接。</p>
-      <div
-        class="login-tabs"
-        :style="{ '--tab-index': String(tabPosition) }"
-        role="tablist"
-        aria-label="登录方式"
-      >
+  <DialogShell
+    :open="open"
+    title="SF 账号连接"
+    description="App 与网站登录彼此独立，可单独连接。"
+    @close="emit('close')"
+  >
+    <template #icon><KeyRound :size="20" /></template>
+    <div
+      class="login-tabs"
+      :style="{ '--tab-index': String(tabPosition) }"
+      role="tablist"
+      aria-label="登录方式"
+    >
         <span class="tab-indicator" aria-hidden="true"></span>
         <button
           class="login-tab"
@@ -211,15 +211,17 @@ function submitPayload() {
                     placeholder='{ "cookie": "…", "deviceId": "…" }'
                     required
                   ></textarea>
-                  <button
-                    class="primary-button full"
+                  <UiButton
+                    class="full"
+                    variant="primary"
+                    block
                     type="submit"
                     :disabled="busy"
                   >
                     <LoaderCircle v-if="busy" class="spin" :size="18" />{{
                       busy ? "正在连接" : "连接登录"
                     }}
-                  </button>
+                  </UiButton>
                 </form>
                 <button
                   class="toggle-button"
@@ -245,15 +247,17 @@ function submitPayload() {
                     type="password"
                     required
                   />
-                  <button
-                    class="primary-button full"
+                  <UiButton
+                    class="full"
+                    variant="primary"
+                    block
                     type="submit"
                     :disabled="busy"
                   >
                     <LoaderCircle v-if="busy" class="spin" :size="18" />{{
                       busy ? "正在连接" : "连接 App 登录"
                     }}
-                  </button>
+                  </UiButton>
                 </form>
                 <button
                   class="toggle-button"
@@ -301,15 +305,17 @@ function submitPayload() {
                     placeholder='{ "cookie": "…", "deviceId": "…" }'
                     required
                   ></textarea>
-                  <button
-                    class="primary-button full"
+                  <UiButton
+                    class="full"
+                    variant="primary"
+                    block
                     type="submit"
                     :disabled="busy"
                   >
                     <LoaderCircle v-if="busy" class="spin" :size="18" />{{
                       busy ? "正在连接" : "连接登录"
                     }}
-                  </button>
+                  </UiButton>
                 </form>
                 <button
                   class="toggle-button"
@@ -321,15 +327,17 @@ function submitPayload() {
               </template>
               <template v-else>
                 <p>用于小说，书架等基础功能的访问。</p>
-                <button
-                  class="primary-button full"
+                <UiButton
+                  class="full"
+                  variant="primary"
+                  block
                   :disabled="busy"
                   @click="emit('browserLogin')"
                 >
                   <LoaderCircle v-if="busy" class="spin" :size="18" />{{
                     busy ? "正在等待官方登录" : "连接网站登录"
                   }}
-                </button>
+                </UiButton>
                 <button
                   class="toggle-button"
                   type="button"
@@ -342,38 +350,15 @@ function submitPayload() {
           </div>
         </Transition>
       </div>
-    </section>
-  </ModalShell>
+  </DialogShell>
 </template>
 
 <style scoped>
-.modal {
-  position: relative;
-  width: min(410px, 100%);
-  max-height: calc(100dvh - 36px);
-  padding: 28px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  border-radius: 20px;
-  box-shadow: none;
-}
-.modal h2 {
-  margin: 15px 0 5px;
-  color: #69453d;
-  font-family: KaTongFont, "Microsoft YaHei", sans-serif;
-  font-size: 23px;
-}
-.modal p {
-  margin: 0 0 18px;
-  color: #99766c;
-  font-size: 12px;
-  line-height: 1.7;
-}
 .login-tabs {
   position: relative;
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  margin: 18px 0 15px;
+  margin: 0 0 15px;
   padding: 4px;
   border-radius: 12px;
   background: #f5e4db;
@@ -436,7 +421,10 @@ function submitPayload() {
   opacity: 0;
 }
 .login-panel p {
-  margin-bottom: 14px;
+  margin: 0 0 14px;
+  color: #99766c;
+  font-size: 12px;
+  line-height: 1.7;
 }
 .login-form {
   display: grid;
@@ -470,33 +458,6 @@ function submitPayload() {
   outline: 1px solid var(--theme-color);
 }
 
-.modal-icon {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  border-radius: 13px;
-  color: var(--theme-color-dark);
-  background: #ffe5d5;
-  place-items: center;
-}
-.close-button {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  display: grid;
-  width: 40px;
-  height: 40px;
-  border: 0;
-  border-radius: 13px;
-  color: #a17367;
-  background: rgba(255, 255, 255, 0.7);
-  place-items: center;
-  transition: 0.2s;
-}
-.close-button:hover {
-  color: var(--theme-color-dark);
-  background: #fff0e7;
-}
 .connected-state {
   display: flex;
   flex-wrap: wrap;
@@ -610,32 +571,7 @@ function submitPayload() {
   color: var(--theme-color-dark);
   background: rgba(255, 255, 255, 0.6);
 }
-.primary-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 39px;
-  padding: 0 16px;
-  border: 0;
-  border-radius: 10px;
-  color: #fff;
-  background: var(--theme-color);
-  box-shadow: 0 7px 12px #e2946440;
-  font-size: 13px;
-  font-weight: 600;
-  transition: 0.2s;
-}
-.primary-button:hover {
-  background: var(--theme-color-dark);
-  transform: translateY(-1px);
-}
-.primary-button:disabled {
-  cursor: wait;
-  opacity: 0.7;
-}
 .full {
-  width: 100%;
   margin-top: 8px;
 }
 </style>

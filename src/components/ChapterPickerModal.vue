@@ -19,9 +19,9 @@
           <div>
             <h2>{{ novel?.novelName }}</h2>
             <p class="chapter-subtitle">
-              {{ novel?.authorName }} ·
-              {{ novel?.isFinish ? "已完结" : "连载中" }} · 更新于
-              {{ novel ? formatDate(novel.lastUpdateTime) : "" }}
+              <span>{{ novel?.authorName }}</span>
+              <span>{{ novel?.isFinish ? "已完结" : "连载中" }}</span>
+              <span>更新于 {{ novel ? formatDate(novel.lastUpdateTime) : "" }}</span>
             </p>
           </div>
         </div>
@@ -119,8 +119,10 @@
             aria-hidden="true"
           ></div>
         </div>
-        <button
-          class="primary-button full"
+        <UiButton
+          class="full"
+          variant="primary"
+          block
           :disabled="!selectedCount"
           @click="emit('confirm')"
         >
@@ -131,7 +133,7 @@
                 ? "下载选中漫画"
                 : "下载选中章节"
           }}
-        </button></template
+        </UiButton></template
       >
     </section>
   </ModalShell>
@@ -150,6 +152,7 @@ import {
 import { useVirtualRows } from "../composables/useVirtualRows";
 import type { Chapter, ChapterVolume, MediaType, Novel } from "../types";
 import ModalShell from "./ModalShell.vue";
+import UiButton from "./ui/UiButton.vue";
 
 const props = defineProps<{
   open: boolean;
@@ -517,9 +520,9 @@ function toggleChapter(id: number, checked: boolean) {
   background: var(--theme-color);
 }
 .chapter-subtitle {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
 }
 .chapter-hero.has-cover h2,
 .chapter-hero.has-cover .chapter-subtitle {
@@ -642,32 +645,7 @@ function toggleChapter(id: number, checked: boolean) {
 .chapter-list input {
   accent-color: var(--theme-color);
 }
-.primary-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 39px;
-  padding: 0 16px;
-  border: 0;
-  border-radius: 10px;
-  color: #fff;
-  background: var(--theme-color);
-  box-shadow: 0 7px 12px #e2946440;
-  font-size: 13px;
-  font-weight: 600;
-  transition: 0.2s;
-}
-.primary-button:hover {
-  background: var(--theme-color-dark);
-  transform: translateY(-1px);
-}
-.primary-button:disabled {
-  cursor: wait;
-  opacity: 0.7;
-}
 .full {
-  width: 100%;
   margin-top: 8px;
 }
 

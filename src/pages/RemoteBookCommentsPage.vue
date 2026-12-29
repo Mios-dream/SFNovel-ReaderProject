@@ -3,7 +3,6 @@ import { computed, nextTick, ref, watch } from "vue";
 import {
   ArrowUpRight,
   BookOpen,
-  ChevronLeft,
   LoaderCircle,
   MessageCircle,
   Star,
@@ -13,6 +12,7 @@ import BookCommentCard from "../components/BookCommentCard.vue";
 import BookCommentDetail from "../components/BookCommentDetail.vue";
 import DiscussionDanmaku from "../components/DiscussionDanmaku.vue";
 import DiscussionTabs from "../components/DiscussionTabs.vue";
+import BackButton from "../components/ui/BackButton.vue";
 import {
   useBookDiscussions,
   type DiscussionTab,
@@ -139,9 +139,12 @@ watch(
   <main ref="pageElement" class="feedback-page" @scroll.passive="handleScroll">
     <header class="feedback-topbar">
       <div class="topbar-inner">
-        <button class="back-button" title="返回作品详情" @click="goBack">
-          <ChevronLeft :size="20" /><span>返回</span>
-        </button>
+        <BackButton
+          iconOnly
+          variant="surface"
+          title="返回作品详情"
+          @click="goBack"
+        />
         <nav class="topbar-path" aria-label="当前位置">
           <span v-if="novel" class="topbar-book">{{ novel.novelName }}</span>
         </nav>
@@ -334,29 +337,6 @@ watch(
   align-items: center;
   gap: 16px;
   margin: 0 auto;
-}
-.back-button {
-  display: inline-flex;
-  min-height: 38px;
-  flex: none;
-  align-items: center;
-  gap: 3px;
-  padding: 0 13px 0 8px;
-  border: 1px solid #e8d9ce;
-  border-radius: 12px;
-  color: #735f54;
-  background: rgba(255, 253, 250, 0.86);
-  font: inherit;
-  font-size: 12px;
-  transition:
-    border-color 160ms ease,
-    color 160ms ease,
-    background-color 160ms ease;
-}
-.back-button:hover {
-  border-color: #ddb29c;
-  color: #a9573c;
-  background: #fffaf6;
 }
 .topbar-path {
   display: flex;
@@ -746,20 +726,6 @@ watch(
     gap: 10px;
     padding: calc(5px + env(safe-area-inset-top)) 14px 9px;
   }
-  .back-button {
-    width: 40px;
-    height: 40px;
-    min-height: 40px;
-    justify-content: center;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    color: #574a41;
-    background: #f5f3f0;
-  }
-  .back-button span {
-    display: none;
-  }
   .topbar-path span:not(.topbar-book),
   .topbar-path svg {
     display: none;
@@ -827,7 +793,6 @@ watch(
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .back-button,
   .context-detail,
   .skeleton-avatar,
   .skeleton-line {

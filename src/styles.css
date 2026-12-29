@@ -11,6 +11,34 @@
 }
 
 :root {
+  /* 品牌色：保留应用原有暖橙 */
+  --brand-2: #fff7f2;
+  --brand-3: #ffefe5;
+  --brand-4: #ffe5d5;
+  --brand-6: #f6c3a0;
+  --brand-7: #eeac84;
+  --brand-9: #e29464;
+  --brand-10: #c96f48;
+  --brand-11: #a9573c;
+  /* 中性色：Radix Bronze */
+  --gray-1: #fdfcfc;
+  --gray-2: #fdf7f5;
+  --gray-3: #f6edea;
+  --gray-4: #efe4df;
+  --gray-5: #e7d9d3;
+  --gray-6: #dfcdc5;
+  --gray-11: #7d5e54;
+  --gray-12: #43302b;
+  /* 危险色：Radix Tomato */
+  --danger-3: #feebe7;
+  --danger-9: #e54d2e;
+  --danger-10: #dd4425;
+  --danger-11: #d13415;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-xl: 24px;
+  --duration-fast: 150ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --theme-color: #e29464;
   --theme-color-light: #f6c3a0;
   --theme-color-dark: #c96f48;
@@ -138,15 +166,18 @@ button {
 }
 .drawer-state button {
   padding: 6px 12px;
-  border: 1px solid rgba(214, 143, 113, 0.56);
-  border-radius: 6px;
-  color: var(--theme-color-dark);
-  background: #fffaf7;
+  border: 1px solid var(--gray-6);
+  border-radius: var(--radius-sm);
+  color: var(--brand-11);
+  background: var(--gray-1);
   font-size: 12px;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
 }
 .drawer-state button:hover {
   color: #fff;
-  background: var(--theme-color);
+  background: var(--brand-9);
 }
 
 @keyframes rotate {
