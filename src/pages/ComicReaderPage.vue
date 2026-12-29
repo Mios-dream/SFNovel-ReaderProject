@@ -16,7 +16,9 @@ import {
 } from "@lucide/vue";
 import { useRouter } from "vue-router";
 import DrawerShell from "../components/DrawerShell.vue";
-import ChapterPurchaseCard from "../components/ChapterPurchaseCard.vue";
+import ChapterPurchaseCard, {
+  type PurchaseScope,
+} from "../components/ChapterPurchaseCard.vue";
 import ChapterPurchaseModal from "../components/ChapterPurchaseModal.vue";
 import BackButton from "../components/ui/BackButton.vue";
 import DirectoryGroupTitle, {
@@ -51,6 +53,11 @@ const bookName = computed(() =>
     ? reading.onlineBook.value?.novelName || "在线漫画"
     : book.value?.name || "本地漫画",
 );
+const bookCover = computed(() =>
+  online.value
+    ? reading.onlineBook.value?.novelCover || ""
+    : book.value?.comic?.cover || "",
+);
 type ComicChapterEntry = {
   id: number;
   title: string;
@@ -58,6 +65,7 @@ type ComicChapterEntry = {
   isVip?: boolean;
   isUnlocked?: boolean | "unknown";
   needFireMoney?: number;
+  originNeedFireMoney?: number;
 };
 const chapters = computed<ComicChapterEntry[]>(() => {
   if (online.value)
@@ -67,6 +75,7 @@ const chapters = computed<ComicChapterEntry[]>(() => {
       isVip: chapter.isVip,
       isUnlocked: chapter.isUnlocked,
       needFireMoney: chapter.needFireMoney,
+      originNeedFireMoney: chapter.originNeedFireMoney,
       // 在线目录的预览图来自上游 `expand.chapCover`，本地章节取首图兜底。
       cover: chapter.cover,
     }));
@@ -80,9 +89,19 @@ type LockedComicChapter = {
   id: number;
   title: string;
   price: number;
+  originPrice: number;
+};
+type ComicPurchaseRequest = {
+  scope: PurchaseScope;
+  resumeChapterId: number;
+  chapterIds: number[];
+  chapterCount: number;
+  chapterTitle?: string;
+  totalPrice: number;
+  originTotalPrice: number;
 };
 const lockedChapterId = ref<number | null>(null);
-const purchaseConfirmOpen = ref(false);
+const purchaseRequest = ref<ComicPurchaseRequest | null>(null);
 const purchasingChapter = ref(false);
 
 function findLockedComicChapter(
@@ -91,12 +110,35 @@ function findLockedComicChapter(
   if (!online.value || !chapterId) return undefined;
   const target = chapters.value.find((item) => item.id === chapterId);
   if (!target || target.isUnlocked !== false) return undefined;
+  const price = Math.max(0, target.needFireMoney || 0);
   return {
     id: target.id,
     title: target.title,
-    price: Math.max(0, target.needFireMoney || 0),
+    price,
+    originPrice: Math.max(price, target.originNeedFireMoney || 0),
   };
 }
+
+const allLockedChapters = computed(() =>
+  online.value
+    ? chapters.value.filter(
+        (item) => item.isUnlocked === false && item.id > 0,
+      )
+    : [],
+);
+const allLockedCount = computed(() => allLockedChapters.value.length);
+const allLockedPrice = computed(() =>
+  allLockedChapters.value.reduce(
+    (sum, item) => sum + Math.max(0, item.needFireMoney || 0),
+    0,
+  ),
+);
+const allLockedOriginPrice = computed(() =>
+  allLockedChapters.value.reduce((sum, item) => {
+    const price = Math.max(0, item.needFireMoney || 0);
+    return sum + Math.max(price, item.originNeedFireMoney || 0);
+  }, 0),
+);
 
 const lockedChapter = computed<LockedComicChapter | null>(() =>
   lockedChapterId.value
@@ -104,25 +146,49 @@ const lockedChapter = computed<LockedComicChapter | null>(() =>
     : null,
 );
 
-function requestComicPurchase() {
-  if (!lockedChapter.value) return;
-  purchaseConfirmOpen.value = true;
+function requestComicPurchase(scope: PurchaseScope = "single") {
+  const target = lockedChapter.value;
+  if (!target) return;
+  if (scope === "all" && allLockedCount.value > 1) {
+    purchaseRequest.value = {
+      scope: "all",
+      resumeChapterId: target.id,
+      chapterIds: allLockedChapters.value.map((item) => item.id),
+      chapterCount: allLockedCount.value,
+      totalPrice: allLockedPrice.value,
+      originTotalPrice: allLockedOriginPrice.value,
+    };
+  } else {
+    purchaseRequest.value = {
+      scope: "single",
+      resumeChapterId: target.id,
+      chapterIds: [target.id],
+      chapterCount: 1,
+      chapterTitle: target.title,
+      totalPrice: target.price,
+      originTotalPrice: target.originPrice,
+    };
+  }
   if (auth.auth.value.appAuthenticated) {
     void auth.loadAccountProfile(true);
   }
 }
 
 async function confirmComicPurchase() {
-  const target = lockedChapter.value;
+  const request = purchaseRequest.value;
   const currentBook = reading.onlineBook.value;
-  if (!target || !currentBook || purchasingChapter.value) return;
+  if (!request || !currentBook || purchasingChapter.value) return;
   purchasingChapter.value = true;
   try {
-    await reading.purchaseChapters(currentBook, "comic", [target.id]);
-    purchaseConfirmOpen.value = false;
+    await reading.purchaseChapters(currentBook, "comic", request.chapterIds);
+    purchaseRequest.value = null;
     lockedChapterId.value = null;
-    showToast("购买成功");
-    await openChapter(target.id);
+    showToast(
+      request.scope === "all"
+        ? `已购买全部 ${request.chapterCount} 章`
+        : "购买成功",
+    );
+    await openChapter(request.resumeChapterId);
   } catch (error) {
     showToast(nativeErrorMessage(error, "购买章节失败"), "error");
   } finally {
@@ -675,8 +741,11 @@ watch(
     >
       <div v-if="lockedChapter" class="comic-purchase-stage">
         <ChapterPurchaseCard
+          :cover="bookCover"
           :chapter-title="lockedChapter.title"
           :price="lockedChapter.price"
+          :all-locked-count="allLockedCount"
+          :all-locked-price="allLockedPrice"
           :app-authenticated="auth.auth.value.appAuthenticated"
           :profile="auth.accountProfile.value"
           :profile-loading="auth.accountProfileLoading.value"
@@ -1004,16 +1073,21 @@ watch(
   </DrawerShell>
 
   <ChapterPurchaseModal
-    :open="purchaseConfirmOpen && Boolean(lockedChapter)"
-    title="确认购买漫画章节"
+    :open="Boolean(purchaseRequest)"
+    :title="
+      purchaseRequest?.scope === 'all'
+        ? '确认购买全部漫画章节'
+        : '确认购买漫画章节'
+    "
     :book-title="bookName"
-    :chapter-count="1"
-    :chapter-title="lockedChapter?.title"
-    :total-price="lockedChapter?.price ?? 0"
+    :chapter-count="purchaseRequest?.chapterCount ?? 1"
+    :chapter-title="purchaseRequest?.chapterTitle"
+    :total-price="purchaseRequest?.totalPrice ?? 0"
+    :origin-total-price="purchaseRequest?.originTotalPrice ?? 0"
     :profile="auth.accountProfile.value"
     :profile-loading="auth.accountProfileLoading.value"
     :purchasing="purchasingChapter"
-    @close="purchaseConfirmOpen = false"
+    @close="purchaseRequest = null"
     @confirm="confirmComicPurchase"
   />
 </template>
@@ -1038,7 +1112,7 @@ watch(
   display: grid;
   width: 100%;
   min-height: 100dvh;
-  padding: 96px 18px 136px;
+  padding: 96px 12px 136px;
   place-items: center;
 }
 .comic-page-image {

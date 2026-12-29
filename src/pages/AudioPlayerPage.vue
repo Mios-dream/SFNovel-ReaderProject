@@ -28,10 +28,14 @@ import {
   X,
 } from "@lucide/vue";
 import AudioPlayerDrawer from "../components/AudioPlayerDrawer.vue";
-import ChapterPurchaseCard from "../components/ChapterPurchaseCard.vue";
+import ChapterPurchaseCard, {
+  type PurchaseScope,
+} from "../components/ChapterPurchaseCard.vue";
 import ChapterPurchaseModal from "../components/ChapterPurchaseModal.vue";
 import DrawerShell from "../components/DrawerShell.vue";
+import ModalShell from "../components/ModalShell.vue";
 import BackButton from "../components/ui/BackButton.vue";
+import IconButton from "../components/ui/IconButton.vue";
 import { useVirtualRows } from "../composables/useVirtualRows";
 import { reportError, showToast } from "../composables/useToast";
 import { nativeErrorMessage } from "../utils/native";
@@ -125,6 +129,7 @@ type ReaderAudioTrack = {
   isVip?: boolean;
   isUnlocked?: boolean;
   needFireMoney?: number;
+  originNeedFireMoney?: number;
 };
 const tracks = computed<ReaderAudioTrack[]>(() => {
   if (online.value)
@@ -136,6 +141,7 @@ const tracks = computed<ReaderAudioTrack[]>(() => {
       isVip: chapter.isVip === true,
       isUnlocked: chapter.isUnlocked === true,
       needFireMoney: chapter.needFireMoney ?? 0,
+      originNeedFireMoney: chapter.originNeedFireMoney ?? 0,
     }));
   return (library.localBook.value?.audioTracks || []).map((track, index) => ({
     key: `local-${index}-${track.href}`,
@@ -218,8 +224,17 @@ const compactViewport = ref(
   typeof window !== "undefined" &&
     window.matchMedia("(max-width: 800px)").matches,
 );
+type AudioPurchaseRequest = {
+  scope: PurchaseScope;
+  chapterIds: number[];
+  chapterCount: number;
+  chapterTitle?: string;
+  totalPrice: number;
+  originTotalPrice: number;
+};
 const currentTrack = computed(() => tracks.value[trackIndex.value]);
-const purchaseConfirmOpen = ref(false);
+const purchaseSheetOpen = ref(false);
+const purchaseRequest = ref<AudioPurchaseRequest | null>(null);
 const purchasingTrack = ref(false);
 
 function isTrackLocked(track?: ReaderAudioTrack) {
@@ -227,26 +242,83 @@ function isTrackLocked(track?: ReaderAudioTrack) {
 }
 
 const currentTrackLocked = computed(() => isTrackLocked(currentTrack.value));
+const allLockedTracks = computed(() =>
+  tracks.value.filter(
+    (track) =>
+      isTrackLocked(track) && typeof track.id === "number" && track.id > 0,
+  ),
+);
+const allLockedCount = computed(() => allLockedTracks.value.length);
+const allLockedPrice = computed(() =>
+  allLockedTracks.value.reduce(
+    (sum, track) => sum + Math.max(0, track.needFireMoney ?? 0),
+    0,
+  ),
+);
+const allLockedOriginPrice = computed(() =>
+  allLockedTracks.value.reduce((sum, track) => {
+    const price = Math.max(0, track.needFireMoney ?? 0);
+    return sum + Math.max(price, track.originNeedFireMoney ?? 0);
+  }, 0),
+);
 
-function requestAudioPurchase() {
+function openAudioPurchaseSheet() {
   if (!currentTrackLocked.value) return;
+  closeMobileDrawers();
+  desktopSettingsOpen.value = false;
+  desktopPlaylistOpen.value = false;
+  timerMenuOpen.value = false;
+  purchaseSheetOpen.value = true;
+  if (auth.auth.value.appAuthenticated) {
+    void auth.loadAccountProfile(true);
+  }
+}
+
+function requestAudioPurchase(scope: PurchaseScope = "single") {
+  const track = currentTrack.value;
+  if (!currentTrackLocked.value || !track?.id) return;
   if (!auth.auth.value.appAuthenticated) {
     auth.openAppCredentials();
     return;
   }
-  purchaseConfirmOpen.value = true;
+  if (scope === "all" && allLockedCount.value > 1) {
+    purchaseRequest.value = {
+      scope: "all",
+      chapterIds: allLockedTracks.value
+        .map((item) => item.id)
+        .filter((id): id is number => typeof id === "number" && id > 0),
+      chapterCount: allLockedCount.value,
+      totalPrice: allLockedPrice.value,
+      originTotalPrice: allLockedOriginPrice.value,
+    };
+  } else {
+    const price = Math.max(0, track.needFireMoney ?? 0);
+    purchaseRequest.value = {
+      scope: "single",
+      chapterIds: [track.id],
+      chapterCount: 1,
+      chapterTitle: track.title,
+      totalPrice: price,
+      originTotalPrice: Math.max(price, track.originNeedFireMoney ?? 0),
+    };
+  }
   void auth.loadAccountProfile(true);
 }
 
 async function confirmAudioPurchase() {
-  const track = currentTrack.value;
+  const request = purchaseRequest.value;
   const currentBook = reading.onlineBook.value;
-  if (!track?.id || !currentBook || purchasingTrack.value) return;
+  if (!request || !currentBook || purchasingTrack.value) return;
   purchasingTrack.value = true;
   try {
-    await reading.purchaseChapters(currentBook, "audio", [track.id]);
-    purchaseConfirmOpen.value = false;
-    showToast("购买成功");
+    await reading.purchaseChapters(currentBook, "audio", request.chapterIds);
+    purchaseRequest.value = null;
+    purchaseSheetOpen.value = false;
+    showToast(
+      request.scope === "all"
+        ? `已购买全部 ${request.chapterCount} 章`
+        : "购买成功",
+    );
     await selectTrack(trackIndex.value, true);
   } catch (error) {
     showToast(nativeErrorMessage(error, "购买章节失败"), "error");
@@ -254,6 +326,13 @@ async function confirmAudioPurchase() {
     purchasingTrack.value = false;
   }
 }
+
+watch(currentTrackLocked, (locked) => {
+  if (!locked) {
+    purchaseSheetOpen.value = false;
+    purchaseRequest.value = null;
+  }
+});
 const currentTrackHref = computed(() => {
   const track = currentTrack.value;
   if (!track) return undefined;
@@ -430,17 +509,20 @@ function closeMobileDrawers() {
 
 function toggleMobileSettings() {
   timerMenuOpen.value = false;
+  purchaseSheetOpen.value = false;
   mobileDrawer.value = mobileSettingsOpen.value ? null : "settings";
 }
 
 function openMobilePlaylist() {
   timerMenuOpen.value = false;
+  purchaseSheetOpen.value = false;
   mobileDrawer.value = "playlist";
 }
 
 function toggleDesktopSettings() {
   if (compactViewport.value) return;
   timerMenuOpen.value = false;
+  purchaseSheetOpen.value = false;
   desktopSettingsOpen.value = !desktopSettingsOpen.value;
   if (desktopSettingsOpen.value) {
     desktopSettingsStyle.value = { visibility: "hidden" };
@@ -451,6 +533,7 @@ function toggleDesktopSettings() {
 function toggleDesktopPlaylist() {
   if (compactViewport.value) return;
   desktopSettingsOpen.value = false;
+  purchaseSheetOpen.value = false;
   desktopPlaylistOpen.value = !desktopPlaylistOpen.value;
 }
 
@@ -554,6 +637,7 @@ function setSleepTimer(option: SleepTimerOption) {
 function toggleSleepTimerMenu() {
   mobileDrawer.value = null;
   desktopSettingsOpen.value = false;
+  purchaseSheetOpen.value = false;
   timerMenuOpen.value = !timerMenuOpen.value;
 }
 
@@ -607,7 +691,7 @@ function pause() {
 function togglePlayback() {
   if (playbackLoading.value) return;
   if (currentTrackLocked.value) {
-    requestAudioPurchase();
+    openAudioPurchaseSheet();
     return;
   }
   if (online.value && (!tracks.value.length || !currentTrackHref.value)) {
@@ -637,8 +721,10 @@ async function selectTrack(index: number, shouldPlay = playing.value) {
       duration.value = 0;
       pendingPlay = false;
       closePlaylistDrawer();
-      if (auth.auth.value.appAuthenticated) {
-        void auth.loadAccountProfile(true);
+      if (shouldPlay) {
+        openAudioPurchaseSheet();
+      } else {
+        purchaseSheetOpen.value = false;
       }
       return;
     }
@@ -821,7 +907,7 @@ async function retryOnlineAudio(shouldPlay = true) {
           <span>{{ author }}</span>
         </div>
         <div class="now-playing">
-          <p>正在播放</p>
+          <p>{{ currentTrackLocked ? "VIP 章节" : "正在播放" }}</p>
           <h3>{{ currentTrack?.title || "没有可播放的章节" }}</h3>
           <span>第 {{ trackIndex + 1 }} 章，共 {{ tracks.length }} 章</span>
         </div>
@@ -835,28 +921,14 @@ async function retryOnlineAudio(shouldPlay = true) {
           @pause="playing = false"
           @ended="handleEnded"
         />
-        <div v-if="currentTrackLocked && currentTrack" class="audio-purchase-wrap">
-          <ChapterPurchaseCard
-            compact
-            :chapter-title="currentTrack.title"
-            :volume-title="currentTrack.volume"
-            :price="currentTrack.needFireMoney ?? 0"
-            :app-authenticated="auth.auth.value.appAuthenticated"
-            :profile="auth.accountProfile.value"
-            :profile-loading="auth.accountProfileLoading.value"
-            :purchasing="purchasingTrack"
-            @purchase="requestAudioPurchase"
-            @login="auth.openAppCredentials()"
-            @refresh-balance="auth.loadAccountProfile(true)"
-          />
-        </div>
-        <div v-else class="timeline">
+        <div class="timeline">
           <input
             type="range"
             min="0"
             :max="duration || 0"
             step="0.1"
             :value="timelinePosition"
+            :disabled="currentTrackLocked"
             aria-label="播放进度"
             @pointerdown="startSeeking"
             @pointerup="finishSeeking"
@@ -916,13 +988,15 @@ async function retryOnlineAudio(shouldPlay = true) {
               :title="
                 playbackLoading
                   ? '正在加载音频'
-                  : online && !currentTrackHref
-                    ? '播放'
-                    : !currentTrackHref
-                      ? '音频尚未就绪'
-                      : playing
-                        ? '暂停'
-                        : '播放'
+                  : currentTrackLocked
+                    ? '购买并播放'
+                    : online && !currentTrackHref
+                      ? '播放'
+                      : !currentTrackHref
+                        ? '音频尚未就绪'
+                        : playing
+                          ? '暂停'
+                          : '播放'
               "
               :disabled="
                 playbackLoading ||
@@ -1267,17 +1341,70 @@ async function retryOnlineAudio(shouldPlay = true) {
       ></div>
     </DrawerShell>
 
+    <ModalShell
+      :open="
+        purchaseSheetOpen && currentTrackLocked && Boolean(currentTrack)
+      "
+      :align="compactViewport ? 'bottom' : 'center'"
+      @close="purchaseSheetOpen = false"
+    >
+      <section
+        class="audio-purchase-sheet"
+        :class="{ glass: !compactViewport }"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="audio-purchase-sheet-title"
+      >
+        <div
+          v-if="compactViewport"
+          class="audio-purchase-handle"
+          aria-hidden="true"
+        />
+        <header class="audio-purchase-header">
+          <h3 id="audio-purchase-sheet-title">购买 VIP 章节</h3>
+          <IconButton
+            label="关闭"
+            size="sm"
+            @click="purchaseSheetOpen = false"
+          >
+            <X :size="16" />
+          </IconButton>
+        </header>
+        <ChapterPurchaseCard
+          v-if="currentTrack"
+          frameless
+          :cover="cover"
+          :chapter-title="currentTrack.title"
+          :price="currentTrack.needFireMoney ?? 0"
+          :all-locked-count="allLockedCount"
+          :all-locked-price="allLockedPrice"
+          :app-authenticated="auth.auth.value.appAuthenticated"
+          :profile="auth.accountProfile.value"
+          :profile-loading="auth.accountProfileLoading.value"
+          :purchasing="purchasingTrack"
+          @purchase="requestAudioPurchase"
+          @login="auth.openAppCredentials()"
+          @refresh-balance="auth.loadAccountProfile(true)"
+        />
+      </section>
+    </ModalShell>
+
     <ChapterPurchaseModal
-      :open="purchaseConfirmOpen && Boolean(currentTrackLocked && currentTrack)"
-      title="确认购买有声章节"
+      :open="Boolean(purchaseRequest)"
+      :title="
+        purchaseRequest?.scope === 'all'
+          ? '确认购买全部有声章节'
+          : '确认购买有声章节'
+      "
       :book-title="bookName"
-      :chapter-count="1"
-      :chapter-title="currentTrack?.title"
-      :total-price="currentTrack?.needFireMoney ?? 0"
+      :chapter-count="purchaseRequest?.chapterCount ?? 1"
+      :chapter-title="purchaseRequest?.chapterTitle"
+      :total-price="purchaseRequest?.totalPrice ?? 0"
+      :origin-total-price="purchaseRequest?.originTotalPrice ?? 0"
       :profile="auth.accountProfile.value"
       :profile-loading="auth.accountProfileLoading.value"
       :purchasing="purchasingTrack"
-      @close="purchaseConfirmOpen = false"
+      @close="purchaseRequest = null"
       @confirm="confirmAudioPurchase"
     />
   </section>
@@ -1340,7 +1467,7 @@ async function retryOnlineAudio(shouldPlay = true) {
   width: min(275px, 28vh);
   aspect-ratio: 1;
   overflow: hidden;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   border: 9px solid rgba(255, 255, 255, 0.84);
   border-radius: 8px;
   color: #a6535c;
@@ -1399,9 +1526,39 @@ async function retryOnlineAudio(shouldPlay = true) {
   width: 100%;
   margin-top: 14px;
 }
-.audio-purchase-wrap {
-  width: 100%;
-  margin-top: 14px;
+
+.audio-purchase-sheet {
+  position: relative;
+  display: flex;
+  width: min(440px, 100%);
+  max-height: calc(100dvh - 36px);
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  overflow-y: auto;
+  border-radius: 24px;
+  color: var(--gray-12);
+}
+.audio-purchase-handle {
+  width: 38px;
+  height: 4px;
+  flex: none;
+  margin: 0 auto;
+  border-radius: 999px;
+  background: var(--gray-6);
+}
+.audio-purchase-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.audio-purchase-header h3 {
+  margin: 0;
+  color: var(--gray-12);
+  font-family: KaTongFont, "Microsoft YaHei", sans-serif;
+  font-size: 18px;
+  line-height: 1.3;
 }
 .timeline input {
   width: 100%;
@@ -1409,6 +1566,10 @@ async function retryOnlineAudio(shouldPlay = true) {
   margin: 0;
   accent-color: var(--theme-color);
   cursor: pointer;
+}
+.timeline input:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 .timeline div {
   display: flex;
@@ -1994,8 +2155,7 @@ async function retryOnlineAudio(shouldPlay = true) {
     flex: 0 1 auto;
     margin: auto 0;
     overflow: hidden;
-    padding-right: 10px;
-    padding-left: 10px;
+    padding: clamp(8px, 2dvh, 24px) 10px clamp(8px, 2dvh, 18px);
     /* overflow-y: auto;
     border: 1px solid rgba(255, 255, 255, 0.55);
     border-radius: 24px;
@@ -2023,13 +2183,26 @@ async function retryOnlineAudio(shouldPlay = true) {
     place-items: center;
   }
   .cover-frame {
-    width: min(232px, 54vw);
+    width: min(232px, 54vw, 27dvh);
     border-width: 10px;
     border-radius: 16px;
     box-shadow: 0 20px 38px rgba(93, 49, 38, 0.3);
   }
+  .audio-purchase-sheet {
+    width: 100%;
+    max-height: min(86dvh, 640px);
+    gap: 12px;
+    padding: 10px 14px calc(18px + env(safe-area-inset-bottom));
+    border: 1px solid var(--gray-5);
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 0;
+    border-radius: 24px 24px 0 0;
+    background: var(--gray-1);
+    box-shadow: 0 -14px 36px rgba(var(--glass-ink), 0.2);
+  }
   .book-meta {
-    margin-top: 18px;
+    margin-top: clamp(12px, 2.2dvh, 18px);
   }
   .book-meta p {
     color: #9a5545;
@@ -2040,7 +2213,7 @@ async function retryOnlineAudio(shouldPlay = true) {
     font-size: clamp(22px, 6vw, 28px);
   }
   .now-playing {
-    margin-top: 22px;
+    margin-top: clamp(14px, 2.6dvh, 22px);
     padding: 14px 16px;
     border: 1px solid rgba(255, 255, 255, 0.58);
     border-radius: 17px;

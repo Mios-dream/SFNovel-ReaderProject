@@ -81,6 +81,7 @@ export function createOnlineDesk({
         volume: volume.title,
         isVip: chapter.isVip,
         needFireMoney: chapter.needFireMoney,
+        originNeedFireMoney: chapter.originNeedFireMoney,
         isUnlocked: chapter.accessState === "available",
       })),
     ),

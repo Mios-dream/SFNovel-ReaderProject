@@ -46,7 +46,9 @@ import {
   writePreference,
 } from "../utils/preferences";
 import DrawerShell from "../components/DrawerShell.vue";
-import ChapterPurchaseCard from "../components/ChapterPurchaseCard.vue";
+import ChapterPurchaseCard, {
+  type PurchaseScope,
+} from "../components/ChapterPurchaseCard.vue";
 import ChapterPurchaseModal from "../components/ChapterPurchaseModal.vue";
 import DirectoryGroupTitle, {
   DIRECTORY_GROUP_HEIGHT,
@@ -219,6 +221,11 @@ const bookName = computed(() =>
     ? reading.onlineBook.value?.novelName || "在线小说"
     : book.value?.name || "本地阅读",
 );
+const bookCover = computed(() =>
+  online.value
+    ? reading.onlineBook.value?.novelCover || ""
+    : book.value?.novel?.cover || "",
+);
 const imageDirectory = computed(() => book.value?.imageDirectory || "");
 const chapters = computed(() => {
   if (online.value) return reading.textChapters.value;
@@ -352,10 +359,21 @@ type LockedChapter = {
   title: string;
   volume?: string;
   price: number;
+  originPrice: number;
+};
+
+type ChapterPurchaseRequest = {
+  scope: PurchaseScope;
+  resumeChapterId: number;
+  chapterIds: number[];
+  chapterCount: number;
+  chapterTitle?: string;
+  totalPrice: number;
+  originTotalPrice: number;
 };
 
 const lockedChapterId = ref<number | null>(null);
-const purchaseTarget = ref<LockedChapter | null>(null);
+const purchaseTarget = ref<ChapterPurchaseRequest | null>(null);
 const purchasingChapter = ref(false);
 
 function findLockedTextChapter(chapterId?: number): LockedChapter | undefined {
@@ -364,13 +382,36 @@ function findLockedTextChapter(chapterId?: number): LockedChapter | undefined {
     (item) => item.id === chapterId,
   );
   if (!target || !target.isVip || target.isUnlocked) return undefined;
+  const price = Math.max(0, target.needFireMoney || 0);
   return {
     id: target.id,
     title: target.title,
     volume: target.volume,
-    price: Math.max(0, target.needFireMoney || 0),
+    price,
+    originPrice: Math.max(price, target.originNeedFireMoney || 0),
   };
 }
+
+const allLockedChapters = computed(() =>
+  online.value
+    ? reading.textChapters.value.filter(
+        (item) => item.isVip && !item.isUnlocked && item.id > 0,
+      )
+    : [],
+);
+const allLockedCount = computed(() => allLockedChapters.value.length);
+const allLockedPrice = computed(() =>
+  allLockedChapters.value.reduce(
+    (sum, item) => sum + Math.max(0, item.needFireMoney || 0),
+    0,
+  ),
+);
+const allLockedOriginPrice = computed(() =>
+  allLockedChapters.value.reduce((sum, item) => {
+    const price = Math.max(0, item.needFireMoney || 0);
+    return sum + Math.max(price, item.originNeedFireMoney || 0);
+  }, 0),
+);
 
 const lockedChapter = computed<LockedChapter | null>(() =>
   lockedChapterId.value
@@ -393,8 +434,30 @@ const nextLockedVerticalChapter = computed<LockedChapter | null>(() => {
   return nextMeta ? (findLockedTextChapter(nextMeta.id) ?? null) : null;
 });
 
-function requestChapterPurchase(target: LockedChapter) {
-  purchaseTarget.value = target;
+function requestChapterPurchase(
+  target: LockedChapter,
+  scope: PurchaseScope = "single",
+) {
+  if (scope === "all" && allLockedCount.value > 1) {
+    purchaseTarget.value = {
+      scope: "all",
+      resumeChapterId: target.id,
+      chapterIds: allLockedChapters.value.map((item) => item.id),
+      chapterCount: allLockedCount.value,
+      totalPrice: allLockedPrice.value,
+      originTotalPrice: allLockedOriginPrice.value,
+    };
+  } else {
+    purchaseTarget.value = {
+      scope: "single",
+      resumeChapterId: target.id,
+      chapterIds: [target.id],
+      chapterCount: 1,
+      chapterTitle: target.title,
+      totalPrice: target.price,
+      originTotalPrice: target.originPrice,
+    };
+  }
   if (auth.auth.value.appAuthenticated) {
     void auth.loadAccountProfile(true);
   }
@@ -406,12 +469,16 @@ async function confirmChapterPurchase() {
   if (!target || !book || purchasingChapter.value) return;
   purchasingChapter.value = true;
   try {
-    await reading.purchaseChapters(book, "novel", [target.id]);
+    await reading.purchaseChapters(book, "novel", target.chapterIds);
     purchaseTarget.value = null;
-    showToast("购买成功");
-    if (lockedChapterId.value === target.id) {
+    showToast(
+      target.scope === "all"
+        ? `已购买全部 ${target.chapterCount} 章`
+        : "购买成功",
+    );
+    if (lockedChapterId.value === target.resumeChapterId) {
       lockedChapterId.value = null;
-      await openChapter(target.id);
+      await openChapter(target.resumeChapterId);
     } else if (displayMode.value === "vertical") {
       void appendNextVerticalChapter();
     }
@@ -1307,14 +1374,16 @@ onBeforeUnmount(() => {
     >
       <div v-if="lockedChapter" class="reader-purchase-stage">
         <ChapterPurchaseCard
+          :cover="bookCover"
           :chapter-title="lockedChapter.title"
-          :volume-title="lockedChapter.volume"
           :price="lockedChapter.price"
+          :all-locked-count="allLockedCount"
+          :all-locked-price="allLockedPrice"
           :app-authenticated="auth.auth.value.appAuthenticated"
           :profile="auth.accountProfile.value"
           :profile-loading="auth.accountProfileLoading.value"
           :purchasing="purchasingChapter"
-          @purchase="requestChapterPurchase(lockedChapter)"
+          @purchase="requestChapterPurchase(lockedChapter, $event)"
           @login="auth.openAppCredentials()"
           @refresh-balance="auth.loadAccountProfile(true)"
         />
@@ -1346,14 +1415,16 @@ onBeforeUnmount(() => {
         <div v-else-if="nextLockedVerticalChapter" class="vertical-purchase-wrap">
           <ChapterPurchaseCard
             compact
+            :cover="bookCover"
             :chapter-title="nextLockedVerticalChapter.title"
-            :volume-title="nextLockedVerticalChapter.volume"
             :price="nextLockedVerticalChapter.price"
+            :all-locked-count="allLockedCount"
+            :all-locked-price="allLockedPrice"
             :app-authenticated="auth.auth.value.appAuthenticated"
             :profile="auth.accountProfile.value"
             :profile-loading="auth.accountProfileLoading.value"
             :purchasing="purchasingChapter"
-            @purchase="requestChapterPurchase(nextLockedVerticalChapter)"
+            @purchase="requestChapterPurchase(nextLockedVerticalChapter, $event)"
             @login="auth.openAppCredentials()"
             @refresh-balance="auth.loadAccountProfile(true)"
           />
@@ -1693,11 +1764,14 @@ onBeforeUnmount(() => {
 
   <ChapterPurchaseModal
     :open="Boolean(purchaseTarget)"
-    title="确认购买章节"
+    :title="
+      purchaseTarget?.scope === 'all' ? '确认购买全部章节' : '确认购买章节'
+    "
     :book-title="bookName"
-    :chapter-count="1"
-    :chapter-title="purchaseTarget?.title"
-    :total-price="purchaseTarget?.price ?? 0"
+    :chapter-count="purchaseTarget?.chapterCount ?? 1"
+    :chapter-title="purchaseTarget?.chapterTitle"
+    :total-price="purchaseTarget?.totalPrice ?? 0"
+    :origin-total-price="purchaseTarget?.originTotalPrice ?? 0"
     :profile="auth.accountProfile.value"
     :profile-loading="auth.accountProfileLoading.value"
     :purchasing="purchasingChapter"
@@ -1741,11 +1815,11 @@ onBeforeUnmount(() => {
 .reader-purchase-stage {
   display: grid;
   min-height: 100dvh;
-  padding: 96px 18px 136px;
+  padding: 96px 12px 136px;
   place-items: center;
 }
 .vertical-purchase-wrap {
-  padding: 4px 16px 28px;
+  padding: 4px 12px 28px;
 }
 .vertical-stream {
   display: flex;

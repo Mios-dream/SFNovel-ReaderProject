@@ -120,11 +120,12 @@ function formatValue(value: number | null | undefined) {
       </div>
     </div>
 
-    <p v-if="insufficientBalance" class="confirm-notice confirm-notice--danger" role="alert">
+    <p
+      v-if="insufficientBalance"
+      class="confirm-notice confirm-notice--danger"
+      role="alert"
+    >
       当前余额不足，请先充值后再购买。
-    </p>
-    <p v-else class="confirm-notice">
-      确认后将扣除对应火券，购买完成后不可撤销。
     </p>
 
     <template #actions>
