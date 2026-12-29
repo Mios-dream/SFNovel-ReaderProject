@@ -191,6 +191,26 @@ function setBody(element: Element | ComponentPublicInstance | null) {
   overscroll-behavior: contain;
   padding-bottom: env(safe-area-inset-bottom);
 }
+.drawer--list .drawer-body {
+  scrollbar-width: auto;
+  scrollbar-color: var(--brand-7) transparent;
+}
+.drawer--list .drawer-body::-webkit-scrollbar {
+  display: block;
+  width: 5px;
+}
+.drawer--list .drawer-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+.drawer--list .drawer-body::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--brand-7);
+}
+/* 左侧抽屉右下角有 22px 圆角，滚动区底端留白避免裁切滚动条下箭头。 */
+.drawer--start.drawer--list .drawer-body {
+  margin-bottom: max(14px, env(safe-area-inset-bottom));
+  padding-bottom: 0;
+}
 
 @media (max-width: 900px) {
   .drawer--end,

@@ -417,9 +417,14 @@ function handleReaderClick(event: MouseEvent) {
     ignoreNextReaderClick = false;
     return;
   }
+  // 购买卡片状态：点击卡片与工具栏外的任意空白区域都可切换工具栏。
+  if (lockedChapter.value) {
+    toggleControls();
+    return;
+  }
   const rect = readerElement.value?.getBoundingClientRect();
   if (!rect) return;
-  if (displayMode.value === "paged" && !lockedChapter.value) {
+  if (displayMode.value === "paged") {
     // 与小说翻页一致：左右三分区翻页，中间切换菜单（阈值同 pagedEngine）。
     const ratio = (event.clientX - rect.left) / Math.max(1, rect.width);
     if (ratio < 0.3) previous();

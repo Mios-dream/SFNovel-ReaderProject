@@ -1084,8 +1084,21 @@ function setDisplayMode(mode: DisplayMode) {
 }
 
 function handleReaderClick(event: MouseEvent) {
-  // 翻页模式下的点击（翻页与菜单显隐）由翻页引擎统一处理；购买卡片状态允许点击背景显隐菜单。
-  if (displayMode.value === "paged" && !lockedChapter.value) return;
+  // 购买卡片状态：卡片居中占满中部区域，点击卡片与工具栏外的任意空白区域都可切换工具栏。
+  if (lockedChapter.value) {
+    toggleControls();
+    return;
+  }
+  // 翻页模式下的点击（翻页与菜单显隐）由翻页引擎统一处理。
+  if (displayMode.value === "paged") return;
+  // 滚动模式末尾存在内联购买卡时，点击正文与购买卡外的空白区域也可切换工具栏。
+  if (
+    nextLockedVerticalChapter.value &&
+    !(event.target instanceof Element && event.target.closest(".chapter-content"))
+  ) {
+    toggleControls();
+    return;
+  }
   const rect = readerElement.value?.getBoundingClientRect();
   if (!rect) return;
   const localY = event.clientY - rect.top;

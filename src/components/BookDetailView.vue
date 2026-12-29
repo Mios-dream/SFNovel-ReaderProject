@@ -1239,8 +1239,22 @@ function groupChaptersByVolume(chapters: Chapter[]) {
 }
 .remote-directory-list {
   max-height: 500px;
+  margin-bottom: 10px;
   overflow-y: auto;
-  padding: 0 20px 16px;
+  padding: 0 20px 6px;
+  scrollbar-width: auto;
+  scrollbar-color: var(--brand-7) transparent;
+}
+.remote-directory-list::-webkit-scrollbar {
+  display: block;
+  width: 5px;
+}
+.remote-directory-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.remote-directory-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--brand-7);
 }
 .remote-volume-heading {
   display: block;
