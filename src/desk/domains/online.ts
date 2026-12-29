@@ -389,7 +389,7 @@ export function createOnlineDesk({ notify }: OnlineDeskOptions) {
     await Promise.allSettled(ids.map(fetchOnlineTextChapter));
   }
 
-  async function openOnlineTextChapter(chapterId: number) {
+  async function openOnlineTextChapter(chapterId: number, silent = false) {
     const book = onlineBook.value;
     if (!book || chapterLoading.value) return;
     const generation = cacheGeneration;
@@ -406,7 +406,7 @@ export function createOnlineDesk({ notify }: OnlineDeskOptions) {
     } catch (error) {
       if (generation === cacheGeneration && request === textOpenRequest) {
         chapterError.value = nativeErrorMessage(error, "读取在线章节失败");
-        notify(chapterError.value, "error");
+        if (!silent) notify(chapterError.value, "error");
       }
     } finally {
       if (request === textOpenRequest) chapterLoading.value = false;

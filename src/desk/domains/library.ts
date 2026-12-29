@@ -220,7 +220,7 @@ export function createLibraryDesk({ notify }: LibraryDeskOptions) {
     }
   }
 
-  async function openLocalChapter(chapterId: number) {
+  async function openLocalChapter(chapterId: number, silent = false) {
     const book = localBook.value;
     if (!book) return;
     try {
@@ -232,7 +232,8 @@ export function createLibraryDesk({ notify }: LibraryDeskOptions) {
       localChapter.value = chapter;
       return chapter;
     } catch (error) {
-      notify(nativeErrorMessage(error, "无法读取本地章节"), "error");
+      if (!silent)
+        notify(nativeErrorMessage(error, "无法读取本地章节"), "error");
     }
   }
 

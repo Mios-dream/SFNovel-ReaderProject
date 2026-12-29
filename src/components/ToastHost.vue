@@ -28,7 +28,7 @@ const icons = {
         :role="toast.type === 'error' ? 'alert' : 'status'"
       >
         <span class="toast-icon" aria-hidden="true">
-          <component :is="icons[toast.type]" :size="18" :stroke-width="2.2" />
+          <component :is="icons[toast.type]" :size="15" :stroke-width="2.2" />
         </span>
         <p class="toast-message">{{ toast.message }}</p>
         <button
@@ -38,7 +38,7 @@ const icons = {
           title="关闭提示"
           @click="dismissToast(toast.id)"
         >
-          <X :size="15" />
+          <X :size="14" />
         </button>
       </article>
     </TransitionGroup>
@@ -49,43 +49,42 @@ const icons = {
 .toast-host {
   position: fixed;
   top: max(18px, env(safe-area-inset-top));
-  right: max(18px, env(safe-area-inset-right));
+  left: 50%;
   z-index: 1000;
-  width: min(380px, calc(100vw - 36px));
+  width: min(400px, calc(100vw - 32px));
+  transform: translateX(-50%);
   pointer-events: none;
 }
 
 .toast-list {
+  position: relative;
   display: grid;
-  gap: 10px;
+  justify-items: center;
+  gap: 8px;
 }
 
 .toast {
   --toast-accent: var(--brand-10);
   --toast-icon-background: var(--brand-3);
-  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
+  width: fit-content;
+  max-width: 100%;
   min-width: 0;
-  overflow: hidden;
-  padding: 12px 11px 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--brand-9) 22%, transparent);
-  border-radius: 16px;
+  padding: 8px;
+  border: 1px solid var(--glass-border);
+  border-radius: 22px;
   color: var(--gray-12);
-  background: rgba(var(--glass-tint), 0.94);
-  box-shadow: 0 14px 34px rgba(var(--glass-ink), 0.19);
-  backdrop-filter: blur(18px);
+  background: rgba(var(--glass-tint), 0.92);
+  box-shadow:
+    inset 0 1px 0 var(--glass-border),
+    0 0 0 1px rgba(var(--glass-ink), 0.06),
+    0 12px 30px -6px rgba(var(--glass-ink), 0.18),
+    0 2px 6px rgba(var(--glass-ink), 0.06);
+  backdrop-filter: blur(20px) saturate(1.2);
   pointer-events: auto;
-}
-
-.toast::before {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 3px;
-  content: "";
-  background: var(--toast-accent);
 }
 
 .toast--success {
@@ -94,7 +93,7 @@ const icons = {
 }
 
 .toast--warning {
-  --toast-accent: #c48731;
+  --toast-accent: #b47620;
   --toast-icon-background: #fff4da;
 }
 
@@ -105,126 +104,141 @@ const icons = {
 
 .toast-icon {
   display: inline-flex;
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  border-radius: 10px;
+  border-radius: 999px;
   color: var(--toast-accent);
   background: var(--toast-icon-background);
 }
 
 .toast-message {
   min-width: 0;
-  max-height: 4.35em;
+  max-height: 4.2em;
   margin: 0;
   overflow: hidden;
   color: var(--gray-12);
   font-size: 13px;
-  line-height: 1.45;
+  font-weight: 500;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
 .toast-dismiss {
   display: inline-flex;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
   padding: 0;
   border: 0;
-  border-radius: 9px;
+  border-radius: 999px;
   color: var(--gray-11);
   background: transparent;
-}
-
-.toast-dismiss:hover,
-.toast-dismiss:focus-visible {
-  color: var(--toast-accent);
-  background: var(--toast-icon-background);
-  outline: none;
-}
-
-.toast-enter-active,
-.toast-leave-active,
-.toast-move {
   transition:
-    opacity 0.2s ease,
-    transform 0.2s ease;
+    color 140ms ease,
+    background-color 140ms ease;
 }
 
-.toast-enter-from,
-.toast-leave-to {
-  opacity: 0;
-  transform: translateY(-8px) scale(0.98);
+.toast-dismiss:hover {
+  color: var(--gray-12);
+  background: var(--gray-3);
+}
+
+.toast-dismiss:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand-9) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.toast-enter-active {
+  transition:
+    opacity 220ms ease-out,
+    transform 260ms linear(0, 0.36 14%, 0.78 34%, 0.97 56%, 1.02 74%, 1);
 }
 
 .toast-leave-active {
   position: absolute;
   right: 0;
   left: 0;
+  margin: 0 auto;
+  transition:
+    opacity 180ms ease-in,
+    transform 200ms ease-in;
+}
+
+.toast-move {
+  transition: transform 220ms var(--ease-out);
+}
+
+.toast-enter-from {
+  opacity: 0;
+  transform: translateY(-10px) scale(0.96);
+}
+
+.toast-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
 }
 
 @media (max-width: 760px) {
   .toast-host {
     top: auto;
-    right: auto;
-    bottom: calc(100px + env(safe-area-inset-bottom));
-    left: 50%;
-    width: min(320px, calc(100vw - 32px));
-    transform: translateX(-50%);
-  }
-
-  .toast-list {
-    justify-items: center;
-    gap: 8px;
+    bottom: calc(88px + env(safe-area-inset-bottom));
+    width: min(340px, calc(100vw - 28px));
   }
 
   .toast {
-    width: fit-content;
-    max-width: 100%;
-    padding: 8px 9px 8px 10px;
     gap: 8px;
-    border-color: rgba(226, 148, 100, 0.14);
-    border-radius: 12px;
-    background: rgba(255, 252, 249, 0.9);
-    box-shadow: 0 8px 20px rgba(101, 65, 57, 0.11);
-    backdrop-filter: blur(12px);
-  }
-
-  .toast::before {
-    width: 2px;
+    padding: 7px;
+    border-radius: 19px;
+    backdrop-filter: blur(16px) saturate(1.15);
   }
 
   .toast-icon {
-    width: 25px;
-    height: 25px;
-    border-radius: 8px;
+    width: 22px;
+    height: 22px;
   }
 
   .toast-icon :deep(svg) {
-    width: 16px;
-    height: 16px;
+    width: 13px;
+    height: 13px;
   }
 
   .toast-message {
     max-height: 2.8em;
     font-size: 12px;
-    line-height: 1.4;
   }
 
   .toast-dismiss {
-    width: 24px;
-    height: 24px;
-    border-radius: 7px;
+    width: 22px;
+    height: 22px;
   }
 
-  .toast-leave-active {
-    width: fit-content;
-    max-width: 100%;
-    margin: 0 auto;
+  .toast-dismiss :deep(svg) {
+    width: 13px;
+    height: 13px;
+  }
+
+  .toast-enter-from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+
+  .toast-leave-to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-dismiss,
+  .toast-enter-active,
+  .toast-leave-active,
+  .toast-move {
+    transition: none;
   }
 }
 </style>

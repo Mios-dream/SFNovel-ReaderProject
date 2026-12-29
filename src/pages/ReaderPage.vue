@@ -40,7 +40,11 @@ import {
   readingProgressKey,
   writeReadingProgress,
 } from "../utils/cache";
-import { asRecord, readPreference, writePreference } from "../utils/preferences";
+import {
+  asRecord,
+  readPreference,
+  writePreference,
+} from "../utils/preferences";
 import DrawerShell from "../components/DrawerShell.vue";
 import DirectoryGroupTitle, {
   DIRECTORY_GROUP_HEIGHT,
@@ -183,7 +187,8 @@ function sanitizeReaderPreferences(raw: unknown): ReaderPreferences {
         ? parsed.eyeCare
         : defaultReaderPreferences.eyeCare,
     brightness:
-      typeof parsed.brightness === "number" && Number.isFinite(parsed.brightness)
+      typeof parsed.brightness === "number" &&
+      Number.isFinite(parsed.brightness)
         ? clampBrightness(Math.round(parsed.brightness))
         : defaultReaderPreferences.brightness,
   };
@@ -383,12 +388,43 @@ const activePanel = ref<ReaderPanel | null>(null);
 const verticalProgress = ref(0);
 const chapterLoading = ref(false);
 const requestedChapterId = ref<number>();
+type PagedToast = { message: string; tone: "info" | "error" };
+const pagedToast = ref<PagedToast | null>(null);
+let pagedToastTimer: number | undefined;
+let loadingToastTimer: number | undefined;
+let unmounted = false;
+
+function clearPagedToast() {
+  window.clearTimeout(pagedToastTimer);
+  pagedToastTimer = undefined;
+  pagedToast.value = null;
+}
+
+function showPagedToast(
+  message: string,
+  tone: "info" | "error" = "info",
+  duration = tone === "error" ? 2200 : 1800,
+) {
+  if (unmounted) return;
+  window.clearTimeout(pagedToastTimer);
+  pagedToastTimer = undefined;
+  pagedToast.value = { message, tone };
+  if (duration > 0) {
+    pagedToastTimer = window.setTimeout(() => {
+      pagedToast.value = null;
+      pagedToastTimer = undefined;
+    }, duration);
+  }
+}
 const onlineError = computed(() =>
-  online.value ? reading.chapterError.value || reading.directoryError.value : "",
+  online.value
+    ? reading.chapterError.value || reading.directoryError.value
+    : "",
 );
 const onlineLoading = computed(
   () =>
-    online.value && (reading.chapterLoading.value || reading.directoryLoading.value),
+    online.value &&
+    (reading.chapterLoading.value || reading.directoryLoading.value),
 );
 const onlineNeedsAuth = computed(
   () => online.value && !auth.auth.value.authenticated,
@@ -461,18 +497,38 @@ const { pageIndex, pageCount, relayout, goNext, goPrev } = usePagedReader({
   title: () => chapter.value?.title || "",
   style: readerStyle,
   prepareNeighbor,
-  onReachEnd: () => void openChapter(nextChapter.value?.id, { adopt: "next" }),
-  onReachStart: () =>
-    void openChapter(previousChapter.value?.id, {
-      atEnd: true,
-      adopt: "previous",
-    }),
+  onReachEnd: () => void handlePagedBoundary("next"),
+  onReachStart: () => void handlePagedBoundary("previous"),
   onTap: (zone) => {
     if (zone === "prev") previous();
     else if (zone === "next") next();
     else toggleControls();
   },
 });
+
+async function handlePagedBoundary(direction: "previous" | "next") {
+  if (chapterLoading.value || onlineLoading.value) {
+    window.clearTimeout(loadingToastTimer);
+    loadingToastTimer = undefined;
+    showPagedToast(
+      "小萝正在努力加载中，请稍等",
+      "info",
+      chapterLoading.value ? 0 : 1800,
+    );
+    return;
+  }
+  const target =
+    direction === "next" ? nextChapter.value : previousChapter.value;
+  if (!target) {
+    if (direction === "next") showPagedToast("已经到末尾了~");
+    return;
+  }
+  await openChapter(target.id, {
+    atEnd: direction === "previous",
+    adopt: direction,
+    pagedTurn: true,
+  });
+}
 
 const canGoPrevious = computed(() =>
   displayMode.value === "vertical"
@@ -608,15 +664,30 @@ async function openChapter(
     atEnd?: boolean;
     adopt?: "previous" | "next";
     restoreProgress?: boolean;
+    pagedTurn?: boolean;
   } = {},
 ) {
   if (!chapterId || chapterLoading.value) return;
   chapterLoading.value = true;
   requestedChapterId.value = chapterId;
+  let failed = false;
+  if (options.pagedTurn) {
+    window.clearTimeout(loadingToastTimer);
+    loadingToastTimer = window.setTimeout(() => {
+      loadingToastTimer = undefined;
+      if (!chapterLoading.value) return;
+      showPagedToast("小萝正在努力加载中，请稍等", "info", 0);
+    }, 120);
+  }
   try {
-    if (online.value) await reading.openOnlineTextChapter(chapterId);
-    else await library.openLocalChapter(chapterId);
-    if (chapter.value?.id !== chapterId) return;
+    if (online.value)
+      await reading.openOnlineTextChapter(chapterId, options.pagedTurn);
+    else await library.openLocalChapter(chapterId, options.pagedTurn);
+    if (unmounted) return;
+    if (chapter.value?.id !== chapterId) {
+      failed = true;
+      return;
+    }
     directoryOpen.value = false;
     resetVerticalStream();
     const saved = options.restoreProgress
@@ -643,8 +714,18 @@ async function openChapter(
       });
     }
     persistReadingProgress(true);
+  } catch {
+    failed = true;
   } finally {
+    window.clearTimeout(loadingToastTimer);
+    loadingToastTimer = undefined;
     chapterLoading.value = false;
+    if (!unmounted) {
+      if (options.pagedTurn && failed)
+        showPagedToast("Σ(っ °Д °;)っ唉？！加载失败了", "error");
+      else if (pagedToast.value?.message === "小萝正在努力加载中，请稍等")
+        clearPagedToast();
+    }
   }
 }
 
@@ -729,7 +810,11 @@ const readerActions = computed<ReaderAction[]>(() => [
   { key: "directory", label: "目录" },
   { key: "font", label: "字体", active: activePanel.value === "font" },
   { key: "mode", label: "阅读方式", active: activePanel.value === "mode" },
-  { key: "appearance", label: "外观", active: activePanel.value === "appearance" },
+  {
+    key: "appearance",
+    label: "外观",
+    active: activePanel.value === "appearance",
+  },
 ]);
 
 function handleReaderAction(key: string) {
@@ -766,7 +851,8 @@ async function appendNextVerticalChapter() {
       await nextTick();
       if (element) {
         const delta = prevHeight - element.scrollHeight;
-        if (delta > 0) element.scrollTop = Math.max(0, element.scrollTop - delta);
+        if (delta > 0)
+          element.scrollTop = Math.max(0, element.scrollTop - delta);
       }
     }
   } finally {
@@ -837,12 +923,11 @@ function updateScrollProgress() {
   } else {
     const scrollRange = element.scrollHeight - element.clientHeight;
     verticalProgress.value =
-      scrollRange <= 0
-        ? 1
-        : Math.min(1, Math.max(0, scrollTop / scrollRange));
+      scrollRange <= 0 ? 1 : Math.min(1, Math.max(0, scrollTop / scrollRange));
   }
 
-  const distanceToBottom = element.scrollHeight - scrollTop - element.clientHeight;
+  const distanceToBottom =
+    element.scrollHeight - scrollTop - element.clientHeight;
   if (distanceToBottom < 600) void appendNextVerticalChapter();
   else if (scrollTop < 220 && scrollTop < lastVerticalScrollTop)
     void prependPreviousVerticalChapter();
@@ -868,6 +953,9 @@ function next() {
 
 function setDisplayMode(mode: DisplayMode) {
   if (displayMode.value === mode) return;
+  window.clearTimeout(loadingToastTimer);
+  loadingToastTimer = undefined;
+  clearPagedToast();
   persistReadingProgress(true);
   const currentId = activeChapter.value?.id;
   displayMode.value = mode;
@@ -955,7 +1043,11 @@ onMounted(async () => {
         resetVerticalStream();
         await nextTick();
         if (displayMode.value === "vertical") {
-          if (saved && saved.chapterId === reading.textChapter.value.id && saved.scrollRatio > 0) {
+          if (
+            saved &&
+            saved.chapterId === reading.textChapter.value.id &&
+            saved.scrollRatio > 0
+          ) {
             applyVerticalScrollRatio(saved.chapterId, saved.scrollRatio);
           }
           updateScrollProgress();
@@ -997,7 +1089,11 @@ onMounted(async () => {
 watch(
   () => reading.pendingChapterId.value,
   (chapterId) => {
-    if (online.value && chapterId && reading.textChapter.value?.id !== chapterId) {
+    if (
+      online.value &&
+      chapterId &&
+      reading.textChapter.value?.id !== chapterId
+    ) {
       void openChapter(chapterId, { restoreProgress: true });
     }
   },
@@ -1017,6 +1113,10 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  window.clearTimeout(loadingToastTimer);
+  loadingToastTimer = undefined;
+  clearPagedToast();
   persistReadingProgress(true);
   window.clearTimeout(progressSaveTimer);
   directoryOpen.value = false;
@@ -1210,7 +1310,11 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="reader-setting-row">
-              <div class="reader-theme-options" role="group" aria-label="阅读主题">
+              <div
+                class="reader-theme-options"
+                role="group"
+                aria-label="阅读主题"
+              >
                 <button
                   v-for="option in readerThemes"
                   :key="option.id"
@@ -1284,6 +1388,21 @@ onBeforeUnmount(() => {
       </template>
       <template #appearance><SunMoon :size="20" /></template>
     </ReaderChrome>
+
+    <Transition name="reader-toast">
+      <div
+        v-if="pagedToast"
+        class="reader-toast"
+        :class="{
+          'reader-toast--error': pagedToast.tone === 'error',
+          'reader-toast--lifted': controlsVisible,
+        }"
+        :role="pagedToast.tone === 'error' ? 'alert' : 'status'"
+        aria-live="polite"
+      >
+        {{ pagedToast.message }}
+      </div>
+    </Transition>
   </article>
 
   <section
@@ -1347,10 +1466,7 @@ onBeforeUnmount(() => {
         aria-hidden="true"
       ></div>
       <template v-for="row in directoryWindow.rows" :key="row.key">
-        <DirectoryGroupTitle
-          v-if="row.kind === 'volume'"
-          :label="row.title"
-        />
+        <DirectoryGroupTitle v-if="row.kind === 'volume'" :label="row.title" />
         <button
           v-else
           class="directory-chapter"
@@ -1700,6 +1816,50 @@ onBeforeUnmount(() => {
   }
 }
 
+.reader-toast {
+  position: fixed;
+  left: 50%;
+  bottom: max(48px, calc(38px + env(safe-area-inset-bottom)));
+  z-index: 35;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 9px 18px;
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  color: var(--reader-ink, var(--gray-12));
+  background: rgba(var(--glass-tint), 0.92);
+  box-shadow:
+    0 0 0 1px rgba(var(--glass-ink), 0.06),
+    0 10px 26px rgba(var(--glass-ink), 0.16);
+  backdrop-filter: blur(18px) saturate(1.1);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: center;
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition: bottom 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.reader-toast--lifted {
+  bottom: calc(126px + env(safe-area-inset-bottom));
+}
+.reader-toast--error {
+  color: var(--danger-11);
+}
+.reader-toast-enter-active {
+  transition:
+    opacity 220ms ease-out,
+    transform 250ms linear(0, 0.36 14%, 0.78 34%, 0.97 56%, 1.02 74%, 1);
+}
+.reader-toast-leave-active {
+  transition:
+    opacity 180ms ease-in,
+    transform 200ms ease-in;
+}
+.reader-toast-enter-from,
+.reader-toast-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 8px) scale(0.96);
+}
+
 .reader-eyecare-overlay,
 .reader-brightness-overlay {
   position: fixed;
@@ -1773,11 +1933,22 @@ onBeforeUnmount(() => {
     bottom: max(12px, env(safe-area-inset-bottom));
     max-width: 62%;
   }
+  .reader-toast {
+    bottom: max(42px, calc(34px + env(safe-area-inset-bottom)));
+    padding: 8px 16px;
+    font-size: 12px;
+  }
+  .reader-toast--lifted {
+    bottom: calc(108px + env(safe-area-inset-bottom));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .reader,
   .chapter-content,
+  .reader-toast,
+  .reader-toast-enter-active,
+  .reader-toast-leave-active,
   .reader-eyecare-overlay,
   .reader-brightness-overlay {
     transition: none;
