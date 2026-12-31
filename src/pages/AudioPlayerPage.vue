@@ -1848,7 +1848,7 @@ async function retryOnlineAudio(shouldPlay = true) {
 }
 .audio-purchase-header h3 {
   margin: 0;
-  color: var(--gray-12);
+  color: #69453d;
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 18px;
   line-height: 1.3;

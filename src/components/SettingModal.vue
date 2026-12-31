@@ -598,7 +598,7 @@ function updateActionLabel() {
 .modal h2 {
   min-width: 0;
   flex: 1 1 auto;
-  color: var(--gray-12);
+  color: #69453d;
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 20px;
   margin: 0;
@@ -656,7 +656,7 @@ function updateActionLabel() {
   background: var(--brand-4);
 }
 .settings-group-header strong {
-  color: var(--gray-12);
+  color: #69453d;
   font-size: 15px;
   font-weight: 700;
 }
@@ -685,7 +685,7 @@ function updateActionLabel() {
   display: block;
 }
 .setting-info strong {
-  color: var(--gray-12);
+  color: #69453d;
   font-size: 14px;
 }
 .setting-info small {
@@ -716,7 +716,7 @@ input {
   border: 1px solid var(--gray-6);
   border-radius: 10px;
   padding: 0 11px;
-  color: var(--gray-12);
+  color: #69453d;
   background: var(--gray-1);
   outline: none;
   font-size: 16px;

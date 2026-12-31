@@ -938,7 +938,7 @@ function toggleChapter(id: number, checked: boolean) {
 }
 .chapter-hero h2 {
   margin: 0 0 5px;
-  color: var(--gray-12);
+  color: #69453d;
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 22px;
 }
@@ -1549,7 +1549,7 @@ function toggleChapter(id: number, checked: boolean) {
   .mobile-topbar-title h2 {
     margin: 0;
     overflow: hidden;
-    color: var(--gray-12);
+    color: #69453d;
     font-size: 16px;
     font-weight: 600;
     line-height: 1.3;

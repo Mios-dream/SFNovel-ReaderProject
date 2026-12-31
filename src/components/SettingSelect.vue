@@ -190,7 +190,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--gray-6);
   border-radius: 10px;
   padding: 0 11px;
-  color: var(--gray-12);
+  color: #69453d;
   background: var(--gray-1);
   font-size: 13px;
   text-align: left;
@@ -239,7 +239,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 8px;
   padding: 0 8px;
-  color: var(--gray-12);
+  color: #69453d;
   background: transparent;
   font-size: 13px;
   text-align: left;

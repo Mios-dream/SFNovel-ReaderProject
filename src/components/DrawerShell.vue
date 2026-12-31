@@ -50,7 +50,7 @@ function setBody(element: Element | ComponentPublicInstance | null) {
   >
     <section
       class="drawer"
-      :class="[`drawer--${align}`, `drawer--${size}`]"
+      :class="[`drawer--${align}`, `drawer--${size}`, { 'drawer--dark': dark }]"
       role="dialog"
       aria-modal="true"
       :aria-labelledby="titleId"
@@ -170,12 +170,15 @@ function setBody(element: Element | ComponentPublicInstance | null) {
 .drawer-title h2 {
   margin: 2px 0 0;
   overflow: hidden;
-  color: var(--gray-12);
+  color: #69453d;
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 18px;
   line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.drawer--dark .drawer-title h2 {
+  color: var(--gray-12);
 }
 
 .drawer-actions {

@@ -36,7 +36,11 @@ function close() {
   <ModalShell :open="open" :align="align" :theme="theme" @close="close">
     <section
       class="ui-dialog glass"
-      :class="[`ui-dialog--${width}`, `ui-dialog--${align}`]"
+      :class="[
+        `ui-dialog--${width}`,
+        `ui-dialog--${align}`,
+        { 'ui-dialog--dark': theme === 'dark' },
+      ]"
       role="dialog"
       aria-modal="true"
       :aria-labelledby="titleId"
@@ -96,7 +100,7 @@ function close() {
 }
 .ui-dialog-header {
   flex: none;
-  padding: 20px;
+  padding: 24px;
 }
 .ui-dialog-titlebar {
   display: flex;
@@ -139,10 +143,13 @@ h2 {
   min-width: 0;
   flex: 1 1 auto;
   margin: 0;
-  color: var(--gray-12);
+  color: #69453d;
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 20px;
   line-height: 1.3;
+}
+.ui-dialog--dark h2 {
+  color: var(--gray-12);
 }
 .ui-dialog-header p {
   margin: 6px 0 0;
@@ -154,7 +161,7 @@ h2 {
   min-height: 0;
   flex: 1 1 auto;
   margin-top: -8px;
-  padding: 2px 20px 20px;
+  padding: 2px 24px 24px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -167,7 +174,7 @@ h2 {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  padding: 0 20px 20px;
+  padding: 0 24px 24px;
 }
 @media (max-width: 680px) {
   .ui-dialog {
@@ -175,7 +182,7 @@ h2 {
     border-radius: 20px;
   }
   .ui-dialog-header {
-    padding: 16px 14px;
+    padding: 20px;
   }
   .ui-dialog-titlebar {
     gap: 10px;
@@ -190,10 +197,10 @@ h2 {
   }
   .ui-dialog-body {
     margin-top: -6px;
-    padding: 2px 12px 16px;
+    padding: 2px 20px 20px;
   }
   .ui-dialog-actions {
-    padding: 0 14px 16px;
+    padding: 0 20px 20px;
   }
 }
 @media (max-width: 600px) {

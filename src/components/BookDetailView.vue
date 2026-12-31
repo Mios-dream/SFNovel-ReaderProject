@@ -2447,7 +2447,7 @@ svg.remote-comic-cover {
 }
 .description-modal h3 {
   margin: 4px 0 0;
-  color: var(--gray-12);
+  color: #69453d;
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
   font-size: 22px;
 }
