@@ -15,7 +15,7 @@
 # 自己的外部目录不需要任何权限，其他应用在 Android 11+ 上也看不到该目录。应用启动
 # 时读取一次并立即删除（consume_delivered_login）。
 #
-# 官方 App 日志是追加写的，登录响应的 Set-Cookie 只出现一次，所以 sync 默认先清
+# 官方 App 日志是追加写的，登录响应的 Set-Cookie 只出现一次，所以 sync 会先清
 # 官方 App 的数据，让本次登录成为日志里唯一的会话。
 #
 # 子命令
@@ -34,9 +34,10 @@
 # 示例
 # ----
 #   ./scripts/sf-login.sh                      # 完整同步（会先清官方 App 数据）
-#   ./scripts/sf-login.sh sync --skip-clear --yes
+#   ./scripts/sf-login.sh sync --yes
 #   ./scripts/sf-login.sh list
 #   ./scripts/sf-login.sh parse ./com.sfacg.log.0.txt
+#   ./scripts/sf-login.sh push creds.json
 #   ./scripts/sf-login.sh push --input creds.json
 #   pbpaste | ./scripts/sf-login.sh push       # 从剪贴板投递
 
@@ -55,17 +56,45 @@ TOOLS_DIR="${SCRIPT_DIR}/tools/adb"
 COMMAND=sync
 SERIAL=""
 TIMEOUT=300
-SKIP_CLEAR=0
 NO_LAUNCH=0
 ASSUME_YES=0
 INPUT_PATH=""
 ADB_OVERRIDE=""
 FETCH_ADB=0
 ADB=""
+declare -a TEMP_PATHS=()
 
 say() { printf '%s\n' "$*"; }
 warn() { printf '警告：%s\n' "$*" >&2; }
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
+
+# 统一清理全部已登记的临时文件与目录，避免报错或收到中断信号时残留明文凭据。
+cleanup() {
+  local path
+  for path in ${TEMP_PATHS[@]+"${TEMP_PATHS[@]}"}; do
+    [ -n "$path" ] && rm -rf "$path" 2>/dev/null || true
+  done
+  TEMP_PATHS=()
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+# 创建仅当前用户可读写（0600）的临时文件并登记到退出清理列表，路径写入目标变量。
+new_temp_file() {
+  local __var=$1 __path
+  __path="$(umask 077 && mktemp)"
+  TEMP_PATHS+=("$__path")
+  printf -v "$__var" '%s' "$__path"
+}
+
+# 创建仅当前用户可访问（0700）的临时目录并登记到退出清理列表，路径写入目标变量。
+new_temp_dir() {
+  local __var=$1 __path
+  __path="$(umask 077 && mktemp -d)"
+  TEMP_PATHS+=("$__path")
+  printf -v "$__var" '%s' "$__path"
+}
 
 usage() {
   awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
@@ -92,18 +121,19 @@ native_path() {
   if command -v cygpath >/dev/null 2>&1; then cygpath -w -- "$1"; else printf '%s' "$1"; fi
 }
 
+# 下载内置 platform-tools 并将解析得到的 adb 路径写入全局变量 ADB。
 fetch_adb() {
   local key name target url tmp
   key="$(platform_key)"
   name="$(adb_name)"
   target="${TOOLS_DIR}/${key}/${name}"
-  if [ -f "$target" ]; then printf '%s' "$target"; return 0; fi
+  if [ -f "$target" ]; then ADB="$target"; return 0; fi
   [ "$key" = "unknown" ] && die "暂不支持当前系统：$(uname -s)"
   url="https://dl.google.com/android/repository/platform-tools-latest-${key}.zip"
   say "内置 adb 缺失，正在下载 ${url}"
   command -v curl >/dev/null 2>&1 || die "需要 curl 才能下载 platform-tools"
   command -v unzip >/dev/null 2>&1 || die "需要 unzip 才能解压 platform-tools"
-  tmp="$(mktemp -d)"
+  new_temp_dir tmp
   curl -fsSL "$url" -o "${tmp}/platform-tools.zip" || die "下载失败：${url}"
   unzip -q -o "${tmp}/platform-tools.zip" -d "${tmp}/unpacked" || die "解压失败"
   mkdir -p "${TOOLS_DIR}/${key}"
@@ -116,25 +146,25 @@ fetch_adb() {
       cp "${tmp}/unpacked/platform-tools/${dll}" "${TOOLS_DIR}/${key}/"
   done
   chmod +x "$target"
-  rm -rf "$tmp"
   [ -f "$target" ] || die "解压后没有找到 ${name}，请手动放到 ${TOOLS_DIR}/${key}"
-  printf '%s' "$target"
+  ADB="$target"
 }
 
+# 定位 adb 可执行文件并直接设置全局变量 ADB（避免子 shell 吞掉下载提示或临时目录登记）。
 resolve_adb() {
   local candidate
   if [ -n "$ADB_OVERRIDE" ]; then
     [ -f "$ADB_OVERRIDE" ] || die "--adb 指向的文件不存在：${ADB_OVERRIDE}"
-    printf '%s' "$ADB_OVERRIDE"; return 0
+    ADB="$ADB_OVERRIDE"; return 0
   fi
   if [ "$FETCH_ADB" -eq 1 ]; then fetch_adb; return 0; fi
   candidate="${TOOLS_DIR}/$(platform_key)/$(adb_name)"
   if [ -f "$candidate" ]; then
     # 二进制放进 Git 后可能丢掉可执行位，这里兜一层。
     [ -x "$candidate" ] || chmod +x "$candidate" 2>/dev/null || true
-    printf '%s' "$candidate"; return 0
+    ADB="$candidate"; return 0
   fi
-  if command -v adb >/dev/null 2>&1; then command -v adb; return 0; fi
+  if command -v adb >/dev/null 2>&1; then ADB="$(command -v adb)"; return 0; fi
   for candidate in \
     "${ANDROID_HOME:-}/platform-tools/$(adb_name)" \
     "${ANDROID_SDK_ROOT:-}/platform-tools/$(adb_name)" \
@@ -142,7 +172,7 @@ resolve_adb() {
     "${HOME}/Library/Android/sdk/platform-tools/$(adb_name)" \
     "/usr/lib/android-sdk/platform-tools/$(adb_name)" \
     "/opt/android-sdk/platform-tools/$(adb_name)"; do
-    if [ -f "$candidate" ]; then printf '%s' "$candidate"; return 0; fi
+    if [ -f "$candidate" ]; then ADB="$candidate"; return 0; fi
   done
   die "找不到 adb：内置目录 scripts/tools/adb 缺失，PATH 与 Android SDK 里也没有。
 可加 --fetch-adb 现场下载，或用 --adb 指定 adb 可执行文件。"
@@ -159,7 +189,7 @@ adb_shell() {
 }
 
 devices_raw() {
-  "$ADB" devices -l 2>/dev/null | tr -d '\r' | awk 'NR>1 && NF>=2 {
+  "$ADB" devices -l 2>/dev/null | tr -d '\r' | awk 'NR>1 && NF>=2 && $1 !~ /^\*/ {
     model = ""
     for (i = 3; i <= NF; i++) if ($i ~ /^model:/) { sub(/^model:/, "", $i); model = $i }
     print $1, $2, model
@@ -186,10 +216,10 @@ pick_serial() {
     die "没有已授权的设备${all[*]+：${all[*]}}，请先执行 adb devices 并在手机上确认 USB 调试"
   fi
   [ -t 0 ] || die "连接了多台设备，请用 --serial 指定：${ready[*]}"
-  say "检测到多台设备："
+  say "检测到多台设备：" >&2
   index=1
   for entry in "${ready[@]}"; do
-    say "  ${index}. ${entry}"
+    say "  ${index}. ${entry}" >&2
     index=$((index + 1))
   done
   read -r -p "选择设备编号（回车取消）：" choice || die "已取消"
@@ -223,13 +253,51 @@ session_count() {
 
 log_files() {
   # 编号越大越旧，按「旧 → 新」输出；拼接后最后一条会话即最新。
-  adb_shell "ls ${LOG_DIR}" |
+  (adb_shell "ls ${LOG_DIR}" || true) |
     sed -n 's/^com\.sfacg\.log\.\([0-9][0-9]*\)\.txt$/\1 &/p' |
     sort -rn | cut -d' ' -f2
 }
 
+# 转义 JSON 字符串中的反斜杠、双引号及控制字符（\r / \n / \t）。
 json_escape() {
-  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+  awk 'BEGIN {
+    s = ARGV[1]
+    out = ""
+    n = length(s)
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (c == "\\") out = out "\\\\"
+      else if (c == "\"") out = out "\\\""
+      else if (c == "\r") out = out "\\r"
+      else if (c == "\n") out = out "\\n"
+      else if (c == "\t") out = out "\\t"
+      else out = out c
+    }
+    printf "%s", out
+  }' "$1"
+}
+
+# 去除字符串中的 CR 及首尾空白字符。
+trim_spaces() {
+  local value=$1
+  value="${value//$'\r'/}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  printf '%s' "$value"
+}
+
+# 去除输入文件开头的 UTF-8 BOM 与每行末尾 CR，写入目标文件。
+normalize_text_file() {
+  local src=$1 dst=$2 bom=$'\xef\xbb\xbf' first=1 line
+  (umask 077 && : >"$dst")
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    if [ "$first" -eq 1 ]; then
+      line="${line#"$bom"}"
+      first=0
+    fi
+    printf '%s\n' "$line" >>"$dst"
+  done <"$src"
 }
 
 # 从日志文本里取最新一条 App 会话的 Cookie 与设备编号。
@@ -239,25 +307,25 @@ json_escape() {
 # 写入 session_APP 都是该设备当前的会话，所以只取最后一条；设备编号取「该会话
 # 之前」最近的一次，保证与 Cookie 属于同一台设备。
 parse_log() {
-  local file=$1 head source session offset community device cookie
+  local file=$1 head source session offset community device cookie cr=$'\r'
   session="$(grep -oE 'session_APP=[0-9A-Za-z]+' "$file" | tail -n 1 || true)"
   [ -n "$session" ] || return 1
   offset="$(grep -obE 'session_APP=[0-9A-Za-z]+' "$file" | tail -n 1)"
   offset="${offset%%:*}"
   community="$(grep -oE '\.SFCommunity=[0-9A-Za-z]+' "$file" | tail -n 1 || true)"
 
-  head="$(mktemp)"
+  new_temp_file head
   head -c "$offset" "$file" >"$head" 2>/dev/null || true
   device=""
   for source in "$head" "$file"; do
     device="$(grep -oE "devicetoken=${UUID_RE}" "$source" | tail -n 1 || true)"
     if [ -z "$device" ]; then
-      device="$(grep -oE "User-Agent: boluobao/[^/[:space:]]+/[^/[:space:]]+/${UUID_RE}/" "$source" |
+      # 厂商名称可能包含空格，匹配除斜杠与回车外的任意字符。
+      device="$(grep -oE "User-Agent: boluobao/[^/${cr}]+/[^/${cr}]+/${UUID_RE}/" "$source" |
         tail -n 1 || true)"
     fi
     [ -n "$device" ] && break
   done
-  rm -f "$head"
   [ -n "$device" ] || return 1
   device="$(printf '%s' "$device" | grep -oE "$UUID_RE" | head -n 1 | tr 'A-Z' 'a-z')"
 
@@ -287,22 +355,43 @@ json_field() {
   sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" "$2" | head -n 1
 }
 
+# 按大小写无关的键名提取 `key: value` 或 `key=value` 行并裁剪首尾空白。
 line_field() {
-  sed -n "s/^[[:space:]]*$1[[:space:]]*[:=][[:space:]]*\\(.*\\)\$/\\1/p" "$2" | head -n 1
+  local key=$1 file=$2
+  awk -v target="$(printf '%s' "$key" | tr 'A-Z' 'a-z')" '
+    {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      pos = match(line, /[:=]/)
+      if (pos == 0) next
+      k = substr(line, 1, pos - 1)
+      sub(/[[:space:]]+$/, "", k)
+      if (tolower(k) == target) {
+        v = substr(line, pos + 1)
+        sub(/^[[:space:]]+/, "", v)
+        sub(/[[:space:]]+$/, "", v)
+        print v
+        exit
+      }
+    }
+  ' "$file"
 }
 
-# 解析应用「复制凭据」得到的 JSON；兼容旧版两行 cookie: / device: 文本。
+# 解析应用「复制凭据」得到的 JSON；兼容旧版两行 cookie: / device: 文本（兼容 CRLF 与 UTF-8 BOM）。
 #
 # 后端只收 {cookie, deviceId}，类型由 Cookie 自带：脚本投递会先写设备编号，所以
 # 只接受带 session_APP 的 App 会话；网页会话没有配套设备编号，交给应用登录弹窗。
 parse_credentials() {
-  local file=$1 cookie device_id
-  cookie="$(json_field cookie "$file")"
-  device_id="$(json_field deviceId "$file")"
+  local raw_file=$1 clean_file cookie device_id
+  new_temp_file clean_file
+  normalize_text_file "$raw_file" "$clean_file"
+
+  cookie="$(trim_spaces "$(json_field cookie "$clean_file")")"
+  device_id="$(trim_spaces "$(json_field deviceId "$clean_file")")"
   if [ -z "$cookie" ]; then
-    cookie="$(line_field cookie "$file")"
-    device_id="$(line_field deviceId "$file")"
-    [ -n "$device_id" ] || device_id="$(line_field device "$file")"
+    cookie="$(trim_spaces "$(line_field cookie "$clean_file")")"
+    device_id="$(trim_spaces "$(line_field deviceId "$clean_file")")"
+    [ -n "$device_id" ] || device_id="$(trim_spaces "$(line_field device "$clean_file")")"
   fi
   [ -n "$cookie" ] || die "凭据里没有 cookie"
   case "$cookie" in
@@ -318,15 +407,13 @@ parse_credentials() {
 
 deliver() {
   local tmp json
-  tmp="$(mktemp -d)"
+  new_temp_dir tmp
   json="${tmp}/login-sync.json"
-  printf '{"cookie":"%s","deviceId":"%s"}' \
-    "$(json_escape "$CREDENTIAL_COOKIE")" "$CREDENTIAL_DEVICE" >"$json"
+  (umask 077 && printf '{"cookie":"%s","deviceId":"%s"}' \
+    "$(json_escape "$CREDENTIAL_COOKIE")" "$CREDENTIAL_DEVICE" >"$json")
   if ! adb_do push "$(native_path "$json")" "$DELIVER_FILE" >/dev/null; then
-    rm -rf "$tmp"
     die "投递凭据失败"
   fi
-  rm -rf "$tmp"
   say "已投递登录凭据（设备 ${CREDENTIAL_DEVICE}）"
 }
 
@@ -364,18 +451,16 @@ cmd_sync() {
   app_files_ready ||
     die "应用专属目录还不存在，请先在手机上打开一次 SF Novel Flow，再重新运行本脚本"
 
-  if [ "$SKIP_CLEAR" -eq 0 ]; then
-    warn "将清除官方 App（${OFFICIAL_PACKAGE}）的全部本地数据：登录状态与已下载内容都会丢失。"
-    [ "$ASSUME_YES" -eq 1 ] || confirm_clear
-    local cleared
-    cleared="$(adb_shell "pm clear ${OFFICIAL_PACKAGE}")"
-    case "$cleared" in
-      *Success*) ;;
-      *) die "清除官方 App 数据失败：${cleared}" ;;
-    esac
-    # Android/data 不随 pm clear 清空，旧日志必须一起删掉，否则会读到历史会话。
-    adb_do shell "rm -rf ${LOG_DIR}" >/dev/null 2>&1 || true
-  fi
+  warn "将清除官方 App（${OFFICIAL_PACKAGE}）的全部本地数据：登录状态与已下载内容都会丢失。"
+  [ "$ASSUME_YES" -eq 1 ] || confirm_clear
+  local cleared
+  cleared="$(adb_shell "pm clear ${OFFICIAL_PACKAGE}")"
+  case "$cleared" in
+    *Success*) ;;
+    *) die "清除官方 App 数据失败：${cleared}" ;;
+  esac
+  # Android/data 不随 pm clear 清空，旧日志必须一起删掉，否则会读到历史会话。
+  adb_do shell "rm -rf ${LOG_DIR}" >/dev/null 2>&1 || true
 
   local baseline deadline found=0 activity
   baseline="$(session_count)"
@@ -407,33 +492,29 @@ pull_credentials() {
   local names tmp name local_file chunks="" combined
   names="$(log_files)"
   [ -n "$names" ] || die "未找到登录信息，请确认官方 App 已登录成功"
-  tmp="$(mktemp -d)"
+  new_temp_dir tmp
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     local_file="${tmp}/${name}"
     if ! adb_do pull "${LOG_DIR}/${name}" "$(native_path "$local_file")" >/dev/null; then
-      rm -rf "$tmp"
       die "拉取日志失败：${name}"
     fi
     chunks="${chunks}
 $(cat "$local_file")"
   done <<<"$names"
   combined="${tmp}/combined.log"
-  printf '%s\n' "$chunks" >"$combined"
+  (umask 077 && printf '%s\n' "$chunks" >"$combined")
   # 日志留在本机解析，手机上只留一份几百字节的凭据。
   if ! parse_log "$combined" >/dev/null; then
-    rm -rf "$tmp"
     die "日志里没能解析出会话：没有 session_APP，或缺少配套的设备编号"
   fi
-  rm -rf "$tmp"
 }
 
 cmd_push() {
   local tmp
-  tmp="$(mktemp)"
+  new_temp_file tmp
   read_text "$INPUT_PATH" >"$tmp"
   parse_credentials "$tmp"
-  rm -f "$tmp"
   app_files_ready ||
     die "应用专属目录还不存在，请先在手机上打开一次 SF Novel Flow"
   deliver
@@ -448,13 +529,9 @@ cmd_push() {
 cmd_parse() {
   local tmp
   [ -n "$INPUT_PATH" ] || INPUT_PATH="-"
-  tmp="$(mktemp)"
+  new_temp_file tmp
   read_text "$INPUT_PATH" >"$tmp"
-  parse_log "$tmp" || {
-    rm -f "$tmp"
-    die "没有可用的会话（缺 session_APP 或设备编号）"
-  }
-  rm -f "$tmp"
+  parse_log "$tmp" || die "没有可用的会话（缺 session_APP 或设备编号）"
 }
 
 cmd_list() {
@@ -501,13 +578,19 @@ while [ $# -gt 0 ]; do
     --input=*) INPUT_PATH=${1#*=} ;;
     --adb) ADB_OVERRIDE=${2:?'--adb 需要一个值'}; shift ;;
     --adb=*) ADB_OVERRIDE=${1#*=} ;;
-    --skip-clear) SKIP_CLEAR=1 ;;
     --no-launch) NO_LAUNCH=1 ;;
-    --yes) ASSUME_YES=1 ;;
+    -y | --yes) ASSUME_YES=1 ;;
     --fetch-adb) FETCH_ADB=1 ;;
+    -)
+      if { [ "$COMMAND" = "parse" ] || [ "$COMMAND" = "push" ]; } && [ -z "$INPUT_PATH" ]; then
+        INPUT_PATH="-"
+      else
+        die "未知参数：$1（--help 查看用法）"
+      fi
+      ;;
     -*) die "未知参数：$1（--help 查看用法）" ;;
     *)
-      if [ "$COMMAND" = "parse" ] && [ -z "$INPUT_PATH" ]; then
+      if { [ "$COMMAND" = "parse" ] || [ "$COMMAND" = "push" ]; } && [ -z "$INPUT_PATH" ]; then
         INPUT_PATH="$1"
       else
         die "未知参数：$1（--help 查看用法）"
@@ -517,6 +600,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+case "$TIMEOUT" in
+  '' | *[!0-9]*) die "--timeout 必须是正整数：${TIMEOUT}" ;;
+  *) [ "$TIMEOUT" -gt 0 ] || die "--timeout 必须是正整数：${TIMEOUT}" ;;
+esac
+
 case "$COMMAND" in
   parse) cmd_parse ;;
   *)
@@ -524,7 +612,7 @@ case "$COMMAND" in
     case "$(platform_key)" in
       windows) export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' ;;
     esac
-    ADB="$(resolve_adb)"
+    resolve_adb
     if [ "$COMMAND" = "list" ]; then
       # list 面向全部设备，不参与单设备选择。
       cmd_list

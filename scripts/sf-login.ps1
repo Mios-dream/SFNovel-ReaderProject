@@ -14,7 +14,7 @@
   自己的外部目录不需要任何权限，其他应用在 Android 11+ 上也看不到该目录。应用启动
   时读取一次并立即删除（consume_delivered_login）。
 
-  官方 App 日志是追加写的，登录响应的 Set-Cookie 只出现一次，所以 sync 默认先清
+  官方 App 日志是追加写的，登录响应的 Set-Cookie 只出现一次，所以 sync 会先清
   官方 App 的数据，让本次登录成为日志里唯一的会话。
 
   子命令：
@@ -22,6 +22,9 @@
     push   把已有凭据投递到设备：用一台设备的会话登录另一台，或在电脑上粘一份 JSON
     parse  只解析本机日志文件并打印凭据 JSON，不连接设备
     list   列出 adb 设备，以及两端应用的安装与凭据目录状态
+
+  同时支持 PowerShell 参数（-Yes / -FetchAdb / -Help 等）与 POSIX 风格别名
+  （--yes / --fetch-adb / --help 等），便于跨平台文档统一使用。
 
   adb：scripts/tools/adb/ 内置 Windows 与 Linux 的 platform-tools（adb 1.0.41 /
   37.0.0，Apache-2.0，见 tools/adb/NOTICE.txt）。查找顺序：-Adb → -FetchAdb → 内置
@@ -31,34 +34,34 @@
   sync / push / parse / list，默认 sync。
 
 .PARAMETER Serial
-  连接了多台设备时指定序列号，取值见 adb devices。
+  连接了多台设备时指定序列号（兼容 --serial），取值见 adb devices。
 
 .PARAMETER TimeoutSeconds
-  等待官方 App 登录完成的秒数，默认 300。
-
-.PARAMETER SkipClear
-  不清官方 App 数据。日志里可能混有旧会话，仅在你确定不需要时使用。
+  等待官方 App 登录完成的秒数（兼容 --timeout），默认 300。
 
 .PARAMETER NoLaunch
-  投递完成后不启动 SF Novel Flow。
+  投递完成后不启动 SF Novel Flow（兼容 --no-launch）。
 
 .PARAMETER Yes
-  跳过清数据的确认提示。
+  跳过清数据的确认提示（兼容 --yes）。
 
 .PARAMETER InputFile
-  push / parse 的输入文件；push 省略时从标准输入读取。parse 可直接跟在子命令后面。
+  push / parse 的输入文件（兼容 --input）；push 省略时从标准输入读取。parse / push 均可直接跟在子命令后面。
 
 .PARAMETER Adb
-  指定 adb 可执行文件，默认用内置版本。
+  指定 adb 可执行文件（兼容 --adb），默认用内置版本。
 
 .PARAMETER FetchAdb
-  允许从 dl.google.com 下载 platform-tools 到 scripts/tools/adb。
+  允许从 dl.google.com 下载 platform-tools 到 scripts/tools/adb（兼容 --fetch-adb）。
+
+.PARAMETER Help
+  显示详细帮助信息（兼容 -h / --help）。
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sf-login.ps1
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File scripts\sf-login.ps1 sync -SkipClear -Yes
+  powershell -ExecutionPolicy Bypass -File scripts\sf-login.ps1 sync --yes
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\sf-login.ps1 list
@@ -69,25 +72,24 @@
 .EXAMPLE
   Get-Content .\creds.json -Raw | powershell -File scripts\sf-login.ps1 push
 #>
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
-  [Parameter(Position = 0)]
-  [ValidateSet("sync", "push", "parse", "list")]
-  [string]$Command = "sync",
+  [string]$Command = "",
   [string]$Serial = "",
   [int]$TimeoutSeconds = 300,
-  [switch]$SkipClear,
   [switch]$NoLaunch,
   [switch]$Yes,
-  [Parameter(Position = 1)]
   [string]$InputFile = "",
   [string]$Adb = "",
   [switch]$FetchAdb,
-  [switch]$Help
+  [Alias("h")]
+  [switch]$Help,
+  [Parameter(ValueFromRemainingArguments = $true, DontShow = $true)]
+  [string[]]$ExtraArgs = @()
 )
 
-# adb 会往 stderr 写守护进程提示，Stop 会让这些提示中断脚本，故只按退出码判断。
-$ErrorActionPreference = "Continue"
+# 全局严格遇错终止；仅在 Invoke-Adb 内部局部放宽以隔离 adb 守护进程 stderr 提示。
+$ErrorActionPreference = "Stop"
 
 $OfficialPackage = "com.sfacg"
 $AppPackage = "com.sansan.sf_novel_flow"
@@ -99,6 +101,77 @@ $ToolsDir = Join-Path $PSScriptRoot "tools/adb"
 
 function Write-Say([string]$Message) { Write-Host $Message }
 function Write-Warn([string]$Message) { Write-Warning $Message }
+
+# ---------------------------------------------------------------- 参数解析
+
+# 解析位置参数与 POSIX 双横线参数别名，与 scripts/sf-login.sh 保持跨平台一致。
+function Resolve-CliArguments {
+  for ($i = 0; $i -lt $script:ExtraArgs.Count; $i++) {
+    $token = $script:ExtraArgs[$i]
+    switch -Regex ($token) {
+      '^(--help|-h|/\?)$' { $script:Help = $true; continue }
+      '^--no-launch$' { $script:NoLaunch = $true; continue }
+      '^(--yes|-y)$' { $script:Yes = $true; continue }
+      '^--fetch-adb$' { $script:FetchAdb = $true; continue }
+      '^--serial=(.+)$' { $script:Serial = $Matches[1]; continue }
+      '^--serial$' {
+        if ($i + 1 -ge $script:ExtraArgs.Count) { throw "--serial 需要一个值" }
+        $script:Serial = $script:ExtraArgs[++$i]; continue
+      }
+      '^--timeout=(.+)$' {
+        $parsed = 0
+        if (-not [int]::TryParse($Matches[1], [ref]$parsed) -or $parsed -le 0) {
+          throw "--timeout 必须是正整数：$($Matches[1])"
+        }
+        $script:TimeoutSeconds = $parsed; continue
+      }
+      '^--timeout$' {
+        if ($i + 1 -ge $script:ExtraArgs.Count) { throw "--timeout 需要一个值" }
+        $raw = $script:ExtraArgs[++$i]
+        $parsed = 0
+        if (-not [int]::TryParse($raw, [ref]$parsed) -or $parsed -le 0) {
+          throw "--timeout 必须是正整数：$raw"
+        }
+        $script:TimeoutSeconds = $parsed; continue
+      }
+      '^--input=(.+)$' { $script:InputFile = $Matches[1]; continue }
+      '^--input$' {
+        if ($i + 1 -ge $script:ExtraArgs.Count) { throw "--input 需要一个值" }
+        $script:InputFile = $script:ExtraArgs[++$i]; continue
+      }
+      '^--adb=(.+)$' { $script:Adb = $Matches[1]; continue }
+      '^--adb$' {
+        if ($i + 1 -ge $script:ExtraArgs.Count) { throw "--adb 需要一个值" }
+        $script:Adb = $script:ExtraArgs[++$i]; continue
+      }
+      '^-$' {
+        if (($script:Command -in @("parse", "push")) -and -not $script:InputFile) {
+          $script:InputFile = "-"
+        } else {
+          throw "未知参数：$token（可用 -Help 或 --help 查看用法）"
+        }
+        continue
+      }
+      '^-' { throw "未知参数：$token（可用 -Help 或 --help 查看用法）" }
+      default {
+        if (-not $script:Command -and $token -in @("sync", "push", "parse", "list")) {
+          $script:Command = $token
+        } elseif (($script:Command -in @("parse", "push")) -and -not $script:InputFile) {
+          $script:InputFile = $token
+        } else {
+          throw "未知参数：$token（可用 -Help 或 --help 查看用法）"
+        }
+      }
+    }
+  }
+  if (-not $script:Command) { $script:Command = "sync" }
+  if ($script:Command -notin @("sync", "push", "parse", "list")) {
+    throw "未知子命令：$($script:Command)（支持 sync / push / parse / list）"
+  }
+  if ($script:TimeoutSeconds -le 0) {
+    throw "--timeout / -TimeoutSeconds 必须是正整数：$($script:TimeoutSeconds)"
+  }
+}
 
 # ---------------------------------------------------------------- adb 定位
 
@@ -126,6 +199,8 @@ function Install-BundledAdb {
   New-Item -ItemType Directory -Path $temp -Force | Out-Null
   try {
     $archive = Join-Path $temp "platform-tools.zip"
+    # Windows PowerShell 5.1 默认可能停留在 TLS 1.0，下载前显式启用 TLS 1.2。
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
     Expand-Archive -LiteralPath $archive -DestinationPath $temp -Force
     $unpacked = Join-Path $temp "platform-tools"
@@ -173,23 +248,31 @@ function Resolve-Adb {
       if (Test-Path -LiteralPath $candidate) { return $candidate }
     }
   }
-  throw "找不到 adb：内置目录 scripts/tools/adb 缺失，PATH 与 Android SDK 里也没有。可加 -FetchAdb 现场下载，或用 -Adb 指定 adb 可执行文件。"
+  throw "找不到 adb：内置目录 scripts/tools/adb 缺失，PATH 与 Android SDK 里也没有。可加 --fetch-adb 现场下载，或用 --adb 指定 adb 可执行文件。"
 }
 
 # ---------------------------------------------------------------- adb 调用
 
+# 仅在此处临时放宽 ErrorActionPreference，避免 adb 守护进程往 stderr 写提示时触发终止错误。
 function Invoke-Adb {
   param([Parameter(Mandatory)][string[]]$Arguments)
   $prefix = @()
   if ($script:SelectedSerial) { $prefix = @("-s", $script:SelectedSerial) }
-  $output = & $script:AdbPath @prefix @Arguments 2>&1
-  [PSCustomObject]@{ Output = @($output); Code = $LASTEXITCODE }
+  $previousPreference = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    $output = & $script:AdbPath @prefix @Arguments 2>&1
+    $code = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $previousPreference
+  }
+  [PSCustomObject]@{ Output = @($output | ForEach-Object { "$_" }); Code = $code }
 }
 
 function Get-Devices {
   $lines = (Invoke-Adb @("devices", "-l")).Output |
     ForEach-Object { "$_".Trim() } |
-    Where-Object { $_ -and $_ -notmatch "^List of devices" }
+    Where-Object { $_ -and $_ -notmatch "^List of devices" -and $_ -notmatch "^\*" }
   foreach ($line in $lines) {
     $parts = $line -split "\s+"
     if ($parts.Count -lt 2) { continue }
@@ -232,7 +315,7 @@ function Resolve-Launcher {
   param([string]$Package)
   $resolved = (Invoke-Adb @("shell", "cmd package resolve-activity --brief $Package")).Output |
     ForEach-Object { "$_".Trim() } |
-    Where-Object { $_ -like "*/*" -and $_ -notlike "*=*" } |
+    Where-Object { $_ -and $_ -notmatch "^\*" -and $_ -like "*/*" -and $_ -notlike "*=*" } |
     Select-Object -Last 1
   if (-not $resolved) { throw "找不到 $Package 的启动入口，请确认应用已安装" }
   return $resolved
@@ -272,11 +355,14 @@ function Convert-LogToCredentials {
   [PSCustomObject]@{ cookie = $cookie; deviceId = $device }
 }
 
-# 统计日志里的会话条数；文件不存在时按 0 处理。
+# 统计日志里的会话条数；过滤 adb 守护进程提示行，文件不存在时按 0 处理。
 function Get-SessionCount {
-  $probe = (Invoke-Adb @("shell", "grep -ho 'session_APP' $LogDir/*.txt 2>/dev/null | wc -l")).Output -join ""
+  $probe = (Invoke-Adb @("shell", "grep -ho 'session_APP' $LogDir/*.txt 2>/dev/null | wc -l")).Output |
+    ForEach-Object { "$_".Trim() } |
+    Where-Object { $_ -and $_ -notmatch "^\*" } |
+    Select-Object -Last 1
   $value = 0
-  [void][int]::TryParse($probe.Trim(), [ref]$value)
+  if ($probe) { [void][int]::TryParse($probe, [ref]$value) }
   return $value
 }
 
@@ -292,7 +378,7 @@ function Get-LogFiles {
 
 function Read-InputText {
   param([string]$Path)
-  if ($Path) {
+  if ($Path -and $Path -ne "-") {
     if (-not (Test-Path -LiteralPath $Path)) { throw "文件不存在：$Path" }
     return Get-Content -Raw -Encoding UTF8 -LiteralPath $Path
   }
@@ -379,22 +465,20 @@ function Invoke-Sync {
     throw "应用专属目录还不存在，请先在手机上打开一次 SF Novel Flow，再重新运行本脚本"
   }
 
-  if (-not $SkipClear) {
-    Write-Warn "将清除官方 App（$OfficialPackage）的全部本地数据：登录状态与已下载内容都会丢失。"
-    if (-not $Yes) {
-      if (-not [Console]::IsInputRedirected) {
-        Confirm-Clear
-      } else {
-        throw "无法交互确认，非交互运行时请加 -Yes"
-      }
+  Write-Warn "将清除官方 App（$OfficialPackage）的全部本地数据：登录状态与已下载内容都会丢失。"
+  if (-not $Yes) {
+    if (-not [Console]::IsInputRedirected) {
+      Confirm-Clear
+    } else {
+      throw "无法交互确认，非交互运行时请加 --yes"
     }
-    $cleared = Invoke-Adb @("shell", "pm clear $OfficialPackage")
-    if (($cleared.Output -join " ") -notmatch "Success") {
-      throw "清除官方 App 数据失败：$($cleared.Output -join ' ')"
-    }
-    # Android/data 不随 pm clear 清空，旧日志必须一起删掉，否则会读到历史会话。
-    Invoke-Adb @("shell", "rm -rf $LogDir") | Out-Null
   }
+  $cleared = Invoke-Adb @("shell", "pm clear $OfficialPackage")
+  if (($cleared.Output -join " ") -notmatch "Success") {
+    throw "清除官方 App 数据失败：$($cleared.Output -join ' ')"
+  }
+  # Android/data 不随 pm clear 清空，旧日志必须一起删掉，否则会读到历史会话。
+  Invoke-Adb @("shell", "rm -rf $LogDir") | Out-Null
 
   $baseline = Get-SessionCount
   Invoke-Adb @("shell", "am start -n $(Resolve-Launcher $OfficialPackage)") | Out-Null
@@ -475,10 +559,16 @@ function Invoke-List {
       continue
     }
     $script:SelectedSerial = $device.Serial
-    $name = ((Invoke-Adb @("shell", "getprop ro.product.model")).Output -join "").Trim()
+    $name = (Invoke-Adb @("shell", "getprop ro.product.model")).Output |
+      ForEach-Object { "$_".Trim() } |
+      Where-Object { $_ -and $_ -notmatch "^\*" } |
+      Select-Object -Last 1
     if (-not $name) { $name = $device.Model }
     if (-not $name) { $name = $device.Serial }
-    $release = ((Invoke-Adb @("shell", "getprop ro.build.version.release")).Output -join "").Trim()
+    $release = (Invoke-Adb @("shell", "getprop ro.build.version.release")).Output |
+      ForEach-Object { "$_".Trim() } |
+      Where-Object { $_ -and $_ -notmatch "^\*" } |
+      Select-Object -Last 1
     $packages = (Invoke-Adb @("shell", "pm list packages")).Output -join "`n"
     $official = if ($packages -match [regex]::Escape("package:$OfficialPackage")) { "已安装" } else { "未安装" }
     $app = if ($packages -match [regex]::Escape("package:$AppPackage")) { "已安装" } else { "未安装" }
@@ -491,12 +581,12 @@ function Invoke-List {
 
 # ---------------------------------------------------------------- 入口
 
-if ($Help) {
-  Get-Help $PSCommandPath -Detailed
-  exit 0
-}
-
 try {
+  Resolve-CliArguments
+  if ($Help) {
+    Get-Help $PSCommandPath -Detailed
+    exit 0
+  }
   if ($Command -eq "parse") {
     Invoke-Parse
     exit 0
