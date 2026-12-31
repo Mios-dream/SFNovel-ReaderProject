@@ -1,24 +1,21 @@
 //! 漫画章节下载流程。
 //!
 //! 与文字、有声下载保持同一形状：准备目录与作品信息、拉取目录筛出章节、
-//! 逐章逐页下载、汇总结果。
+//! 逐章逐页下载并以原子方式写入完成标记、汇总结果。
 
 use super::assets::{enrich_comic_metadata, fetch_asset};
-use super::prepare::{
-    announce_started, format_skipped, prepare_book, BookSetup, DownloadedField,
-};
-use super::{finish, JobContext};
-use crate::adapters::downloads::registry;
+use super::prepare::{announce_started, format_skipped, prepare_book, BookSetup, DownloadedField};
+use super::JobContext;
 use crate::adapters::downloads::DownloadState;
 use crate::adapters::storage::replace_file;
 use crate::application::ports::RemoteGateway;
 use crate::domain::catalog::ComicChapter;
-use crate::domain::download::JobStatus;
 use crate::domain::error::{AppError, AppResult};
+use crate::domain::library::WorkMetadata;
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::Manager;
 
@@ -54,6 +51,16 @@ fn comic_image_extension(url: &str) -> &'static str {
     }
 }
 
+/// 单章漫画的处理结局。
+enum ComicChapterOutcome {
+    /// 章节已完成，无需重新拉取与节流等待。
+    AlreadyPresent,
+    /// 本轮新下载完成。
+    Downloaded,
+    /// VIP 章节不可下载，已记录并跳过。
+    Skipped,
+}
+
 /// 一次漫画下载任务的运行时状态。
 struct ComicDownload<'a> {
     context: JobContext<'a>,
@@ -67,45 +74,42 @@ impl<'a> ComicDownload<'a> {
     /// 阶段一：准备目录、写入作品信息并补全元数据。
     ///
     /// # 错误
-    /// 来源解析、清单写入失败时返回错误；风控直接中止。
+    /// 任务已取消、来源解析、清单写入失败时返回错误；风控直接中止。
     async fn prepare(
         context: JobContext<'a>,
         comic_id: i64,
         source_path: Option<&str>,
         title: &str,
     ) -> AppResult<Self> {
-        let mut book = prepare_book(context, title).await?;
+        context.ensure_active()?;
+        let book = prepare_book(context, title).await?;
         let (_, folder) = book
             .source
             .comic_source(comic_id, source_path, Some(title))
             .await?;
-        book.write_identity(|manifest| {
-            let comic = manifest.comic.get_or_insert_with(Default::default);
-            comic.id = Some(comic_id);
-            comic.title = Some(title.to_string());
-            comic
-                .author
-                .get_or_insert_with(|| "未知作者".to_string());
-            comic
-                .description
-                .get_or_insert_with(|| "暂无简介".to_string());
-            comic.online_path.get_or_insert(folder.clone());
-        })?;
-        let enriched = {
-            let BookSetup {
-                source,
-                directory,
-                manifest,
-                ..
-            } = &mut book;
-            let comic = manifest
-                .comic
-                .as_mut()
-                .ok_or_else(|| AppError::internal("漫画元数据初始化失败"))?;
-            enrich_comic_metadata(source, directory, comic, comic_id).await
-        };
+        let title_owned = title.to_string();
+        let mut comic_meta: WorkMetadata = book
+            .update_manifest(move |manifest| {
+                let comic = manifest.comic.get_or_insert_with(Default::default);
+                comic.id = Some(comic_id);
+                comic.title = Some(title_owned);
+                comic.author.get_or_insert_with(|| "未知作者".to_string());
+                comic
+                    .description
+                    .get_or_insert_with(|| "暂无简介".to_string());
+                comic.online_path.get_or_insert(folder);
+                comic.clone()
+            })
+            .await?;
+
+        let enriched =
+            enrich_comic_metadata(&book.source, &book.directory, &mut comic_meta, comic_id).await;
         book.absorb_enrich_failure(enriched)?;
-        book.persist()?;
+        book.update_manifest(move |manifest| {
+            manifest.comic = Some(comic_meta);
+        })
+        .await?;
+
         announce_started(&context);
         Ok(Self {
             context,
@@ -118,13 +122,10 @@ impl<'a> ComicDownload<'a> {
     /// 阶段二：拉取目录，筛出可下载的选中章节。
     ///
     /// # 错误
-    /// 目录请求失败或没有任何匹配章节时返回错误。
+    /// 任务已取消、目录请求失败或没有任何匹配章节时返回错误。
     async fn plan(&mut self, chapter_ids: &[i64]) -> AppResult<Vec<ComicChapter>> {
-        let catalog = self
-            .book
-            .source
-            .comic_catalog(self.comic_id)
-            .await?;
+        self.context.ensure_active()?;
+        let catalog = self.book.source.comic_catalog(self.comic_id).await?;
         let requested = chapter_ids.iter().copied().collect::<HashSet<_>>();
         let chapters = select_chapters(catalog, &requested);
         if chapters.is_empty() {
@@ -133,53 +134,62 @@ impl<'a> ComicDownload<'a> {
         Ok(chapters)
     }
 
-    /// 阶段三：逐章逐页下载。
-    ///
-    /// # 返回
-    /// 本轮实际尝试的章节数，供收尾判断是否全部失败。
-    ///
-    /// # 错误
-    /// 任务被暂停、触发风控、非 VIP 章节失败或存储失败时中止；
-    /// VIP 章节不可下载时跳过并继续。
+    /// 阶段三：逐章逐页下载；已完成章节跳过网络请求与节流等待。
     async fn download(&mut self, chapters: Vec<ComicChapter>) -> AppResult<usize> {
         let comic_directory = self.book.media_directory("comic", "漫画")?;
-        let mut downloaded = self.book.take_downloaded_ids(DownloadedField::Comic);
+        let mut downloaded = self.book.read_downloaded_ids(DownloadedField::Comic).await?;
         let total = chapters.len();
         for (chapter_index, chapter) in chapters.into_iter().enumerate() {
-            if self.context.cancelled.load(Ordering::Relaxed) {
-                return Err(AppError::cancelled("下载已暂停"));
+            self.context.ensure_active()?;
+            let chapter_directory = comic_directory.join(format!("{:06}", chapter.id));
+            let marker = chapter_directory.join(COMPLETE_MARKER);
+            let outcome = if marker.is_file() {
+                ComicChapterOutcome::AlreadyPresent
+            } else {
+                self.context
+                    .announce_step(chapter_index, total, "正在读取", &chapter.title);
+                self.save_chapter(&chapter_directory, &marker, &chapter)
+                    .await?
+            };
+            match outcome {
+                ComicChapterOutcome::Skipped => continue,
+                ComicChapterOutcome::AlreadyPresent => {
+                    let newly_recorded = downloaded.insert(chapter.id);
+                    if newly_recorded {
+                        self.book
+                            .save_downloaded_ids(DownloadedField::Comic, &downloaded)
+                            .await?;
+                    }
+                    self.context.announce_finished(
+                        chapter_index,
+                        total,
+                        &chapter.title,
+                        newly_recorded,
+                    );
+                }
+                ComicChapterOutcome::Downloaded => {
+                    downloaded.insert(chapter.id);
+                    self.book
+                        .save_downloaded_ids(DownloadedField::Comic, &downloaded)
+                        .await?;
+                    self.context
+                        .announce_finished(chapter_index, total, &chapter.title, true);
+                    self.context
+                        .wait_interval(self.book.settings.request_interval_ms)
+                        .await;
+                }
             }
-            self.announce_reading(chapter_index, total, &chapter.title);
-            if !self.save_chapter(&comic_directory, &chapter).await? {
-                continue;
-            }
-            downloaded.insert(chapter.id);
-            self.book
-                .save_downloaded_ids(DownloadedField::Comic, &downloaded)?;
-            self.announce_finished(chapter_index, total, &chapter.title);
-            self.wait_between_requests().await;
         }
-        self.book
-            .save_downloaded_ids(DownloadedField::Comic, &downloaded)?;
         Ok(total)
     }
 
-    /// 下载单章的全部页面，返回是否计入进度。
-    ///
-    /// 返回 `false` 表示该章被跳过：既不推进进度，也不做节流等待。
-    ///
-    /// # 错误
-    /// 风控、非 VIP 章节失败、目录或文件写入失败时返回错误。
+    /// 下载单章的全部页面，并在全部页面写入成功后原子写入 `.complete` 标记。
     async fn save_chapter(
         &mut self,
-        comic_directory: &Path,
+        chapter_directory: &Path,
+        marker: &Path,
         chapter: &ComicChapter,
-    ) -> AppResult<bool> {
-        let chapter_directory = comic_directory.join(format!("{:06}", chapter.id));
-        let marker = chapter_directory.join(COMPLETE_MARKER);
-        if marker.is_file() {
-            return Ok(true);
-        }
+    ) -> AppResult<ComicChapterOutcome> {
         let images = match self
             .book
             .source
@@ -193,18 +203,16 @@ impl<'a> ComicDownload<'a> {
                     return Err(error);
                 }
                 self.skip(chapter, error, "漫画章节不可下载，已跳过");
-                return Ok(false);
+                return Ok(ComicChapterOutcome::Skipped);
             }
         };
-        fs::create_dir_all(&chapter_directory)
+        fs::create_dir_all(chapter_directory)
             .map_err(|error| AppError::storage(format!("无法创建漫画章节目录：{error}")))?;
         let page_count = images.len();
         for (page_index, image) in images.iter().enumerate() {
-            if self.context.cancelled.load(Ordering::Relaxed) {
-                return Err(AppError::cancelled("下载已暂停"));
-            }
-            self.notify(&format!(
-                "正在下载：{}（{}/{page_count})",
+            self.context.ensure_active()?;
+            self.context.notify(&format!(
+                "正在下载：{}（{}/{page_count}）",
                 chapter.title,
                 page_index + 1
             ));
@@ -229,14 +237,22 @@ impl<'a> ComicDownload<'a> {
                         return Err(error);
                     }
                     self.skip(chapter, error, "VIP 漫画章节不可下载，已跳过");
-                    return Ok(false);
+                    return Ok(ComicChapterOutcome::Skipped);
                 }
             };
-            replace_file(&target, &payload, "漫画图片")?;
+            let target_owned = target.clone();
+            tokio::task::spawn_blocking(move || replace_file(&target_owned, &payload, "漫画图片"))
+                .await
+                .map_err(|error| AppError::storage(format!("写入漫画图片意外中断：{error}")))??;
         }
-        fs::write(&marker, chapter.title.as_bytes())
-            .map_err(|error| AppError::storage(format!("无法完成漫画章节写入：{error}")))?;
-        Ok(true)
+        let marker_owned = marker.to_path_buf();
+        let marker_bytes = chapter.title.as_bytes().to_vec();
+        tokio::task::spawn_blocking(move || {
+            replace_file(&marker_owned, &marker_bytes, "漫画章节完成标记")
+        })
+        .await
+        .map_err(|error| AppError::storage(format!("写入漫画完成标记意外中断：{error}")))??;
+        Ok(ComicChapterOutcome::Downloaded)
     }
 
     /// 记录被跳过的章节并更新提示文案。
@@ -247,119 +263,41 @@ impl<'a> ComicDownload<'a> {
             chapter.title
         );
         self.skipped.push((chapter.title.clone(), error.to_string()));
-        self.notify(&format!("{notice}：{}", chapter.title));
+        self.context.notify(&format!("{notice}：{}", chapter.title));
     }
 
     /// 阶段四：汇总结果。
-    ///
-    /// # 错误
-    /// 有章节被跳过时返回汇总提示，否则返回书库里的漫画目录名。
     fn into_result(self) -> AppResult<String> {
         if self.skipped.is_empty() {
             return Ok("comic".to_string());
         }
         Err(AppError::upstream(format_skipped(&self.skipped, "VIP 漫画章节")))
     }
-
-    /// 推送"正在读取"进度。
-    fn announce_reading(&self, index: usize, total: usize, chapter_title: &str) {
-        let progress = 2 + ((index * 94) / total) as u8;
-        self.announce(progress, &format!("正在读取：{chapter_title}"), false);
-    }
-
-    /// 推送单章完成进度。
-    fn announce_finished(&self, index: usize, total: usize, chapter_title: &str) {
-        let progress = 2 + (((index + 1) * 94) / total) as u8;
-        self.announce(progress, &format!("已完成：{chapter_title}"), true);
-    }
-
-    /// 更新进度与提示，`with_library` 决定是否同时广播书库变更。
-    fn announce(&self, progress: u8, message: &str, with_library: bool) {
-        let JobContext {
-            app,
-            state,
-            job_id,
-            ..
-        } = self.context;
-        registry::update(state, job_id, |job| {
-            job.status = JobStatus::Downloading;
-            job.progress = progress;
-            job.message = message.to_string();
-        });
-        registry::emit_job(app, state, job_id);
-        if with_library {
-            registry::emit_library(app, state, job_id);
-        }
-    }
-
-    /// 只更新提示文案，不改状态与进度。
-    fn notify(&self, message: &str) {
-        let JobContext {
-            app,
-            state,
-            job_id,
-            ..
-        } = self.context;
-        registry::update(state, job_id, |job| job.message = message.to_string());
-        registry::emit_job(app, state, job_id);
-    }
-
-    /// 按设置的最小间隔等待，避免触发上游限流。
-    async fn wait_between_requests(&self) {
-        tokio::time::sleep(std::time::Duration::from_millis(
-            self.book.settings.request_interval_ms,
-        ))
-        .await;
-    }
 }
 
-/// 执行漫画下载任务并发布最终状态。
-///
-/// # 参数
-/// - `app`：Tauri 应用句柄。
-/// - `job_id`：任务唯一标识。
-/// - `comic_id`：漫画编号。
-/// - `source_path`：可选的网页来源路径。
-/// - `title`：本地目录与展示名称。
-/// - `chapter_ids`：待下载章节编号。
-/// - `cancelled`：任务取消标记。
+/// 执行漫画下载任务并返回最终结果（由调度层统一收尾）。
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
     app: tauri::AppHandle,
     job_id: String,
+    run_id: u64,
     comic_id: i64,
     source_path: Option<String>,
     title: String,
     chapter_ids: Vec<i64>,
     cancelled: Arc<AtomicBool>,
-) {
+) -> AppResult<String> {
     let state = app.state::<DownloadState>();
     let context = JobContext {
         app: &app,
         state: state.inner(),
         job_id: &job_id,
+        run_id,
         cancelled: cancelled.as_ref(),
     };
-    let result = run_inner(
-        &context,
-        comic_id,
-        source_path.as_deref(),
-        &title,
-        &chapter_ids,
-    )
-    .await;
-    finish(&context, result, "漫画章节下载完成", true);
-}
-
-/// 依次执行四个阶段。
-async fn run_inner(
-    context: &JobContext<'_>,
-    comic_id: i64,
-    source_path: Option<&str>,
-    title: &str,
-    chapter_ids: &[i64],
-) -> AppResult<String> {
-    let mut task = ComicDownload::prepare(*context, comic_id, source_path, title).await?;
-    let chapters = task.plan(chapter_ids).await?;
+    let mut task =
+        ComicDownload::prepare(context, comic_id, source_path.as_deref(), &title).await?;
+    let chapters = task.plan(&chapter_ids).await?;
     task.download(chapters).await?;
     task.into_result()
 }

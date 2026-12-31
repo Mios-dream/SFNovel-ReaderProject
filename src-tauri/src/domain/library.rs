@@ -53,6 +53,7 @@ pub(crate) struct BookDetail {
     /// 可播放的有声轨道。
     pub(crate) audio_tracks: Vec<AudioTrackView>,
     /// 已生成的 EPUB 文件地址。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) epub_href: Option<String>,
     /// 按分卷组织的文字章节。
     pub(crate) chapter_volumes: Vec<LibraryChapterVolume>,
@@ -79,36 +80,51 @@ pub(crate) struct BookWorkDetail {
     /// 作品简介。
     pub(crate) description: String,
     /// 作品分类名称。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) type_name: Option<String>,
     /// 作品标签。
     pub(crate) tags: Vec<String>,
     /// 作品是否已完结。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) is_finished: Option<bool>,
     /// 作品评分。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) score: Option<f64>,
     /// 章节总数。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) chapter_count: Option<i64>,
     /// 正文字数。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) character_count: Option<i64>,
     /// 浏览次数。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) view_count: Option<i64>,
     /// 收藏或标记次数。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mark_count: Option<i64>,
     /// 推荐点数。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) point_count: Option<i64>,
     /// 收藏数。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) favorite_count: Option<i64>,
     /// 月票数。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ticket_count: Option<i64>,
     /// 上游是否允许下载。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) allow_download: Option<bool>,
     /// 最新章节标题。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) latest_chapter_title: Option<String>,
     /// 最新章节更新时间。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) latest_chapter_time: Option<String>,
     /// 作品最近更新时间。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) last_update_time: Option<String>,
     /// 本地封面地址。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cover: Option<String>,
 }
 

@@ -67,13 +67,19 @@ android {
     }
     buildTypes {
         getByName("debug") {
-            // 真机调试需要与已安装的 release 包同签名才能覆盖安装、保留会话。
-            signingConfig = signingConfigs.getByName("release")
+            // 本机配有发布 keystore 时复用发布签名，便于真机覆盖安装 release 包保留会话；
+            // 无私有 keystore 时自动回退系统 debug 签名，方便其他开发者直接构建调试包。
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false
-            packaging {                jniLibs.keepDebugSymbols.add("*/arm64-v8a/*.so")
+            packaging {
+                jniLibs.keepDebugSymbols.add("*/arm64-v8a/*.so")
                 jniLibs.keepDebugSymbols.add("*/armeabi-v7a/*.so")
                 jniLibs.keepDebugSymbols.add("*/x86/*.so")
                 jniLibs.keepDebugSymbols.add("*/x86_64/*.so")
@@ -83,11 +89,10 @@ android {
             signingConfig = signingConfigs.getByName("release")
             // 关闭 R8：本项目大量依赖「按名字找类」——Tauri 插件用字符串加载类名、
             // JNI 用 Java_ 前缀符号名、注解在运行时反射读取、ONNX Runtime 用
-            // FindClass 找包装类。这些关系 R8 推断不出来，只能靠 keep 规则逐条补，
-            // 漏一条就是线上 ClassNotFoundException / UnsatisfiedLinkError。
-            // 体积换来的收益对个人应用无意义，稳定性优先。
+            // FindClass 找包装类。当前优先稳定性，不执行代码混淆与裁剪。
             isMinifyEnabled = false
-            // 重新开启混淆时这两行需要一并恢复。
+            // 保留 ProGuard 规则文件声明，以便将来开启 isMinifyEnabled 时直接生效；
+            // 当前 isMinifyEnabled = false，构建期间不会执行裁剪。
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }
                     .plus(getDefaultProguardFile("proguard-android-optimize.txt"))
@@ -100,6 +105,28 @@ android {
     }
     buildFeatures {
         buildConfig = true
+    }
+    androidResources {
+        // 保持 ONNX 模型未压缩，使 AssetManager.openFd 可 O(1) 读取长度，避免每次初始化全量解压 21MB。
+        noCompress += "onnx"
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val requiresReleaseSigning = allTasks.any { task ->
+        task.path.startsWith("${project.path}:")
+            && task.name.contains("Release")
+            && (task.name.startsWith("assemble")
+                || task.name.startsWith("bundle")
+                || task.name.startsWith("package")
+                || task.name.startsWith("validateSigning"))
+    }
+    if (requiresReleaseSigning) {
+        check(hasReleaseSigning) {
+            "Android Release 构建缺少完整的签名凭证：请配置 keystore.properties 或环境变量 " +
+                "ANDROID_KEYSTORE_FILE / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD，" +
+                "并确认 keystore 文件存在。"
+        }
     }
 }
 

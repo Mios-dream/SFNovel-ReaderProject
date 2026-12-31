@@ -30,6 +30,9 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.util.concurrent.Executors
 
 @InvokeArg
 class WriteSessionCookieArgs { lateinit var cookie: String }
@@ -49,7 +52,9 @@ class SetPeakRefreshRateArgs { var enabled: Boolean = true }
 @InvokeArg
 class CopyTextArgs { lateinit var text: String }
 
-/** Bridges Android authentication state and the official login WebView to Rust. */
+/**
+ * 桥接 Android 端登录会话、系统权限、导出写入与相册保存能力的 Tauri 插件。
+ */
 @TauriPlugin(
     permissions = [
         Permission(
@@ -66,6 +71,10 @@ class CopyTextArgs { lateinit var text: String }
     ],
 )
 class SfacgAuthPlugin(private val activity: Activity) : Plugin(activity) {
+    /** 串行文件 I/O 执行器，避免大体积导出与相册写入阻塞 Android 主线程触发 ANR。 */
+    private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "sfacg-auth-io").apply { isDaemon = true }
+    }
     @Command
     fun startOfficialLogin(invoke: Invoke) {
         val intent = Intent(activity, SfacgLoginActivity::class.java)
@@ -394,89 +403,120 @@ class SfacgAuthPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject().put("granted", hasExternalStorageAccess()))
     }
 
+    /**
+     * 在后台线程将本地导出文件复制到系统文档选择器返回的 SAF `Uri`。
+     *
+     * @param invoke Tauri 调用上下文，参数包含源文件路径 `sourcePath` 与目标 `uri`。
+     */
     @Command
     fun writeExportToUri(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(WriteExportToUriArgs::class.java)
-            val target = Uri.parse(args.uri)
-            activity.contentResolver.openOutputStream(target, "w")?.use { output ->
-                java.io.FileInputStream(args.sourcePath).use { input -> input.copyTo(output) }
-            } ?: throw java.io.IOException("无法打开系统保存位置")
-            invoke.resolve()
-        } catch (error: Exception) { invoke.reject(error.message ?: "无法写入系统保存位置") }
+        val args = try {
+            invoke.parseArgs(WriteExportToUriArgs::class.java)
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "导出参数无效")
+            return
+        }
+        val appContext = activity.applicationContext
+        ioExecutor.execute {
+            try {
+                val target = Uri.parse(args.uri)
+                appContext.contentResolver.openOutputStream(target, "w")?.use { output ->
+                    FileInputStream(args.sourcePath).use { input -> input.copyTo(output) }
+                } ?: throw IOException("无法打开系统保存位置")
+                invoke.resolve()
+            } catch (error: Throwable) {
+                invoke.reject(error.message ?: "无法写入系统保存位置")
+            }
+        }
     }
 
+    /**
+     * 在后台线程将 Base64 编码的 PNG 纪念票写入系统相册（`Pictures/SF Novel Flow`）。
+     *
+     * 文件名大小写无关地规范化 `.png` 后缀；Android 10+ 走 `MediaStore`，
+     * 更早版本校验存储权限后写入公共图片目录并触发媒体扫描。
+     *
+     * @param invoke Tauri 调用上下文，参数包含 `fileName` 与 `dataBase64`。
+     */
     @Command
     fun saveImageToGallery(invoke: Invoke) {
-        try {
-            val args = invoke.parseArgs(SaveTicketImageArgs::class.java)
-            val bytes = Base64.decode(args.dataBase64, Base64.DEFAULT)
-            val rawName = args.fileName
-                .substringAfterLast('/')
-                .substringAfterLast('\\')
-                .replace("..", "_")
-                .trim()
-                .ifEmpty { "月票纪念票" }
-            val fileName = if (rawName.endsWith(".png", ignoreCase = true)) rawName else "$rawName.png"
-            val resolver = activity.contentResolver
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(
-                        MediaStore.Images.Media.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_PICTURES}/SF Novel Flow",
-                    )
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-                val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                val uri = resolver.insert(collection, values)
-                    ?: throw java.io.IOException("无法创建相册图片")
-                try {
-                    resolver.openOutputStream(uri)?.use { output -> output.write(bytes) }
-                        ?: throw java.io.IOException("无法写入相册图片")
-                    values.clear()
-                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                } catch (error: Exception) {
-                    resolver.delete(uri, null, null)
-                    throw error
-                }
-                invoke.resolve()
-            } else {
-                if (ContextCompat.checkSelfPermission(
-                        activity,
-                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    invoke.reject("保存到相册需要存储权限，请先在应用设置中允许")
-                    return
-                }
-                val directory = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                    "SF Novel Flow",
-                )
-                if (!directory.exists() && !directory.mkdirs()) {
-                    throw java.io.IOException("无法创建相册目录")
-                }
-                var target = File(directory, fileName)
-                var suffix = 1
-                while (target.exists()) {
-                    val stem = fileName.removeSuffix(".png")
-                    target = File(directory, "${stem}_$suffix.png")
-                    suffix += 1
-                }
-                target.writeBytes(bytes)
-                MediaScannerConnection.scanFile(
-                    activity,
-                    arrayOf(target.absolutePath),
-                    arrayOf("image/png"),
-                    null,
-                )
-                invoke.resolve()
-            }
+        val args = try {
+            invoke.parseArgs(SaveTicketImageArgs::class.java)
         } catch (error: Exception) {
-            invoke.reject(error.message ?: "无法保存纪念票到相册")
+            invoke.reject(error.message ?: "保存图片参数无效")
+            return
+        }
+        val appContext = activity.applicationContext
+        ioExecutor.execute {
+            try {
+                val bytes = Base64.decode(args.dataBase64, Base64.DEFAULT)
+                val rawName = args.fileName
+                    .substringAfterLast('/')
+                    .substringAfterLast('\\')
+                    .replace("..", "_")
+                    .trim()
+                    .ifEmpty { "月票纪念票" }
+                val stem = rawName.replace(PNG_SUFFIX_REGEX, "").ifEmpty { "月票纪念票" }
+                val fileName = "$stem.png"
+                val resolver = appContext.contentResolver
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        put(
+                            MediaStore.Images.Media.RELATIVE_PATH,
+                            "${Environment.DIRECTORY_PICTURES}/SF Novel Flow",
+                        )
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    val uri = resolver.insert(collection, values)
+                        ?: throw IOException("无法创建相册图片")
+                    try {
+                        resolver.openOutputStream(uri)?.use { output -> output.write(bytes) }
+                            ?: throw IOException("无法写入相册图片")
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    } catch (error: Throwable) {
+                        resolver.delete(uri, null, null)
+                        throw error
+                    }
+                    invoke.resolve()
+                } else {
+                    if (ContextCompat.checkSelfPermission(
+                            appContext,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        invoke.reject("保存到相册需要存储权限，请先在应用设置中允许")
+                        return@execute
+                    }
+                    val directory = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                        "SF Novel Flow",
+                    )
+                    if (!directory.exists() && !directory.mkdirs()) {
+                        throw IOException("无法创建相册目录")
+                    }
+                    var target = File(directory, fileName)
+                    var suffix = 1
+                    while (target.exists()) {
+                        target = File(directory, "${stem}_$suffix.png")
+                        suffix += 1
+                    }
+                    target.writeBytes(bytes)
+                    MediaScannerConnection.scanFile(
+                        appContext,
+                        arrayOf(target.absolutePath),
+                        arrayOf("image/png"),
+                        null,
+                    )
+                    invoke.resolve()
+                }
+            } catch (error: Throwable) {
+                invoke.reject(error.message ?: "无法保存纪念票到相册")
+            }
         }
     }
 
@@ -556,6 +596,7 @@ class SfacgAuthPlugin(private val activity: Activity) : Plugin(activity) {
         val SFACG_COOKIE_URLS = arrayOf("https://book.sfacg.com/", "https://api.sfacg.com/", "https://m.sfacg.com/login")
         const val SESSION_MAX_AGE = 30 * 24 * 60 * 60
         const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
+        val PNG_SUFFIX_REGEX = Regex("\\.png$", RegexOption.IGNORE_CASE)
     }
 }
 

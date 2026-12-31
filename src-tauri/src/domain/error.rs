@@ -15,8 +15,6 @@ pub(crate) enum ErrorKind {
     PermissionDenied,
     /// 账号触发上游风控，整条链路必须中止并等待人工验证。
     RiskControl,
-    /// 上游只接受官方客户端版本，重试无意义。
-    ClientOutdated,
     /// 用户暂停了任务，属于正常中止而非故障。
     Cancelled,
     /// 上游服务或网络请求失败。
@@ -111,6 +109,11 @@ impl AppError {
     /// 判断错误是否表示任务被用户暂停。
     pub(crate) fn is_cancelled(&self) -> bool {
         self.kind == ErrorKind::Cancelled
+    }
+
+    /// 判断错误是否表示本地存储读写失败。
+    pub(crate) fn is_storage(&self) -> bool {
+        self.kind == ErrorKind::Storage
     }
 }
 

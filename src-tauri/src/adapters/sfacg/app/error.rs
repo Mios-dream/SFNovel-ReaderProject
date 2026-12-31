@@ -1,10 +1,12 @@
+//! SF App API 结构化错误分类与领域错误转换。
+
 use crate::domain::error::{AppError, ErrorKind};
 use serde_json::Value;
 
 /// SF App 请求失败的结构化分类。
 ///
-/// 同时保留 HTTP 状态和上游 JSON 中的业务状态，用于区分会话失效、设备未登记、
-/// 客户端版本限制和账号风控，而不是只拼接一段错误文本。
+/// 同时保留 HTTP 状态、上游 JSON 业务状态以及透传的本地 `AppError`，
+/// 用于区分会话失效、设备未登记、客户端版本限制、参数错误和账号风控。
 #[derive(Debug)]
 pub(crate) struct AppApiError {
     /// 传输层 HTTP 状态码；本地错误为 `0`。
@@ -15,6 +17,8 @@ pub(crate) struct AppApiError {
     pub(super) api_error_code: Option<i64>,
     /// 上游返回并去除首尾空白后的错误说明。
     pub(super) message: Option<String>,
+    /// 由 `AppError` 转入的原始本地错误；存在时转回 `AppError` 将原样保留其 `ErrorKind`。
+    local_error: Option<AppError>,
 }
 
 impl AppApiError {
@@ -28,6 +32,22 @@ impl AppApiError {
             api_http_code: None,
             api_error_code: None,
             message: Some(message),
+            local_error: None,
+        }
+    }
+
+    /// 创建带有 HTTP 状态码和说明文本的响应解析错误。
+    ///
+    /// # 参数
+    /// - `http_status`：响应 HTTP 状态码。
+    /// - `message`：失败原因说明。
+    pub(super) fn http_message(http_status: u16, message: String) -> Self {
+        Self {
+            http_status,
+            api_http_code: None,
+            api_error_code: None,
+            message: Some(message),
+            local_error: None,
         }
     }
 
@@ -60,6 +80,7 @@ impl AppApiError {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(ToString::to_string),
+            local_error: None,
         }
     }
 
@@ -71,6 +92,13 @@ impl AppApiError {
 
     /// 判断失败是否表示登录 Cookie 已失效。
     pub(crate) fn is_session_expired(&self) -> bool {
+        if self
+            .local_error
+            .as_ref()
+            .is_some_and(AppError::is_unauthenticated)
+        {
+            return true;
+        }
         let code = self
             .api_http_code
             .or_else(|| (self.http_status > 0).then_some(i64::from(self.http_status)));
@@ -99,6 +127,13 @@ impl AppApiError {
 
     /// 判断失败是否表示账号触发了风控，需要人工完成验证码。
     pub(crate) fn is_account_risk_controlled(&self) -> bool {
+        if self
+            .local_error
+            .as_ref()
+            .is_some_and(AppError::is_risk_control)
+        {
+            return true;
+        }
         if self.api_error_code == Some(1146) {
             return true;
         }
@@ -114,12 +149,9 @@ impl AppApiError {
 
     /// 将结构化错误转换为适合展示给用户的说明。
     ///
-    /// # 参数
-    /// - `_path`：失败请求的路径；当前仅用于保留调用上下文，不参与文本生成。
-    ///
     /// # 返回
     /// 返回包含可操作提示的错误文本。
-    pub(crate) fn describe(&self, _path: &str) -> String {
+    pub(crate) fn describe(&self) -> String {
         let message = self
             .message
             .clone()
@@ -156,45 +188,53 @@ impl AppApiError {
 /// 输出与 `describe` 一致的纯文本，供日志与 `format!` 直接使用。
 impl std::fmt::Display for AppApiError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.describe(""))
+        formatter.write_str(&self.describe())
     }
 }
 
-/// 把模块内的纯文本错误（参数校验、响应字段缺失）收进同一个错误类型。
+/// 把模块内的纯文本错误（响应字段缺失等）收进同一个错误类型。
 impl From<String> for AppApiError {
     fn from(message: String) -> Self {
         Self::local(message)
     }
 }
 
-/// 让编号校验这类应用层错误直接进入 API 错误通道。
-///
-/// 只保留文本：这类失败没有上游状态码，重新分类也没有意义。
+/// 将应用层错误透传进 API 错误通道，同时完整保留其原始 `ErrorKind`。
 impl From<AppError> for AppApiError {
     fn from(error: AppError) -> Self {
-        Self::local(error.to_string())
+        Self {
+            http_status: 0,
+            api_http_code: None,
+            api_error_code: None,
+            message: Some(error.to_string()),
+            local_error: Some(error),
+        }
     }
 }
 
 /// 把结构化上游错误转换为带分类的应用层错误。
+///
+/// 若内部携带原始本地 `AppError`，直接原样返回以保留 `ErrorKind`。
 impl From<AppApiError> for AppError {
     fn from(error: AppApiError) -> Self {
-        let kind = if error.is_session_expired() || error.is_device_unregistered() {
+        if let Some(local) = error.local_error {
+            return local;
+        }
+        let kind = if error.is_session_expired() {
             ErrorKind::Unauthenticated
         } else if error.is_account_risk_controlled() {
             ErrorKind::RiskControl
-        } else if error.is_client_version_gated() {
-            ErrorKind::ClientOutdated
         } else {
             ErrorKind::Upstream
         };
-        AppError::new(kind, error.describe(""))
+        AppError::new(kind, error.describe())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::AppApiError;
+    use crate::domain::error::{AppError, ErrorKind};
     use serde_json::json;
 
     #[test]
@@ -219,5 +259,59 @@ mod tests {
             &json!({ "status": { "httpCode": 404, "errorCode": 404, "msg": "资源不存在" } }),
         );
         assert!(!error.is_already_in_pocket());
+    }
+
+    #[test]
+    fn classifies_unregistered_device_session_expiry_and_risk_control() {
+        let unregistered = AppApiError::from_response(
+            401,
+            &json!({ "status": { "httpCode": 401, "errorCode": 507, "msg": "设备未登记" } }),
+        );
+        assert!(unregistered.is_device_unregistered());
+        assert!(!unregistered.is_session_expired());
+        assert_eq!(AppError::from(unregistered).kind(), ErrorKind::Upstream);
+
+        let expired = AppApiError::from_response(
+            401,
+            &json!({ "status": { "httpCode": 401, "errorCode": 401, "msg": "未登录" } }),
+        );
+        assert!(expired.is_session_expired());
+        assert_eq!(AppError::from(expired).kind(), ErrorKind::Unauthenticated);
+
+        let risk_by_code = AppApiError::from_response(
+            422,
+            &json!({ "status": { "httpCode": 422, "errorCode": 1146, "msg": "需验证" } }),
+        );
+        assert!(risk_by_code.is_account_risk_controlled());
+        assert_eq!(AppError::from(risk_by_code).kind(), ErrorKind::RiskControl);
+
+        let risk_by_msg = AppApiError::from_response(
+            422,
+            &json!({ "status": { "httpCode": 422, "errorCode": 999, "msg": "账号存在风险" } }),
+        );
+        assert!(risk_by_msg.is_account_risk_controlled());
+        assert_eq!(AppError::from(risk_by_msg).kind(), ErrorKind::RiskControl);
+
+        let gated = AppApiError::from_response(
+            417,
+            &json!({ "status": { "httpCode": 417, "errorCode": 782, "msg": "版本过低" } }),
+        );
+        assert!(gated.is_client_version_gated());
+        assert!(gated.describe().contains("417/782"));
+        assert_eq!(AppError::from(gated).kind(), ErrorKind::Upstream);
+    }
+
+    #[test]
+    fn round_trip_from_app_error_preserves_error_kind() {
+        for (original, expected) in [
+            (AppError::invalid_input("编号无效"), ErrorKind::InvalidInput),
+            (AppError::unauthenticated("未登录"), ErrorKind::Unauthenticated),
+            (AppError::new(ErrorKind::RiskControl, "风控"), ErrorKind::RiskControl),
+            (AppError::internal("内部错误"), ErrorKind::Internal),
+        ] {
+            let api_error = AppApiError::from(original);
+            let restored = AppError::from(api_error);
+            assert_eq!(restored.kind(), expected);
+        }
     }
 }

@@ -1,15 +1,18 @@
-use super::error::AppApiError;
+//! 有声专辑分卷目录与音频地址查询接口。
+
 use super::constants::AUDIO_CHAPTER_EXPAND;
+use super::error::AppApiError;
 use super::parse_audio::{
     audio_catalog_title, audio_source_from_payload, audio_volume_entries, walk_audio_catalog,
 };
 use super::AppClient;
-use crate::domain::error::AppError;
 use crate::domain::catalog::AudioChapter;
 use crate::domain::ids::{validate_album_id, validate_chapter_id};
 
 impl AppClient {
     /// 读取 App 有声专辑的分卷和完整章节目录。
+    ///
+    /// 任一分卷拉取失败时原样透传 `AppApiError`（保留 `RiskControl`、`Unauthenticated` 等分类）。
     ///
     /// # 参数
     /// - `album_id`：有声专辑编号。
@@ -46,7 +49,9 @@ impl AppClient {
                     &[("expand", AUDIO_CHAPTER_EXPAND.to_string())],
                 )
                 .await
-                .map_err(|error| AppError::upstream(format!("SF App 有声分卷 {volume_id} 读取失败：{error}")))?;
+                .inspect_err(|error| {
+                    log_warn!("[sfacg] SF App 有声分卷 {volume_id} 读取失败：{error}");
+                })?;
             walk_audio_catalog(
                 &payload,
                 Some(*volume_id),
@@ -77,6 +82,7 @@ impl AppClient {
             Ok(detail) => {
                 audio_catalog_title(&detail).unwrap_or_else(|| fallback_title.to_string())
             }
+            Err(error) if error.is_account_risk_controlled() => return Err(error),
             Err(error) => {
                 log_debug!(
                     "[sfacg] App audio title unavailable: album_id={album_id}, error={error}"

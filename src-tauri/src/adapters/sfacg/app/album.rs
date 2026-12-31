@@ -1,3 +1,5 @@
+//! 有声专辑编号的反查与标题回退搜索接口。
+
 use super::error::AppApiError;
 use super::AppClient;
 use crate::domain::ids::validate_novel_id;
@@ -6,8 +8,8 @@ use serde_json::Value;
 impl AppClient {
     /// 查找小说对应的有声专辑编号。
     ///
-    /// 优先使用小说编号反查；失败时尝试标题提示，最后回退到公开小说详情中的
-    /// 标题搜索，以兼容只登记了标题关系的专辑。
+    /// 优先使用小说编号反查；触发账号风控时立即中止不再回退，其余失败时尝试标题提示，
+    /// 最后回退到公开小说详情中的标题搜索，以兼容只登记了标题关系的专辑。
     ///
     /// # 参数
     /// - `novel_id`：来源小说编号。
@@ -17,15 +19,17 @@ impl AppClient {
     /// 返回与来源小说匹配的有声专辑编号。
     ///
     /// # 错误
-    /// 小说编号无效、上游请求失败或找不到可用专辑时返回错误。
+    /// 小说编号无效、触发风控、上游请求失败或找不到可用专辑时返回错误。
     pub(crate) async fn find_audio_album_id(
         &self,
         novel_id: i64,
         title_hint: Option<&str>,
     ) -> Result<i64, AppApiError> {
         validate_novel_id(novel_id)?;
-        if let Ok(album_id) = self.find_audio_album_id_by_novel_id(novel_id).await {
-            return Ok(album_id);
+        match self.find_audio_album_id_by_novel_id(novel_id).await {
+            Ok(album_id) => return Ok(album_id),
+            Err(error) if error.is_account_risk_controlled() => return Err(error),
+            Err(_) => {}
         }
         if let Some(title) = title_hint.map(str::trim).filter(|title| !title.is_empty()) {
             if let Some(album_id) = self.search_audio_album_by_title(novel_id, title).await? {

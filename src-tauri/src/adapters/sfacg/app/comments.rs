@@ -1,3 +1,5 @@
+//! 小说、漫画与有声作品的公开评论及回复查询接口。
+
 use super::error::AppApiError;
 use super::parsing::{json_bool_field, json_i64_field, json_text_field};
 use super::AppClient;
@@ -6,8 +8,14 @@ use crate::domain::catalog::{
 };
 use serde_json::Value;
 
+/// 评论分页扫描的最大页码上限，防止异常分页无限翻页。
+const MAX_COMMENT_PAGE: i64 = 100;
+
 impl AppClient {
     /// 读取小说、漫画或有声作品的公开评论。
+    ///
+    /// 使用 `received >= size` 判断是否仍有下一页（兼容置顶评论导致单页条数超过 `size`），
+    /// 并将源页码严格限制在 `0..=100` 内。
     pub(crate) async fn get_book_comments(
         &self,
         kind: &str,
@@ -17,7 +25,7 @@ impl AppClient {
         size: i64,
         reviews: bool,
     ) -> Result<BookCommentPage, AppApiError> {
-        if reviews && kind != "novel" {
+        if (reviews && kind != "novel") || size <= 0 || !(0..=MAX_COMMENT_PAGE).contains(&page) {
             return Ok(BookCommentPage {
                 comments: Vec::new(),
                 highlights: Vec::new(),
@@ -38,6 +46,7 @@ impl AppClient {
         let mut comments = Vec::new();
         let mut highlights: Vec<BookComment> = Vec::new();
         let mut source_page = page;
+        let mut last_page = page;
         let mut has_more = false;
         for _ in 0..10 {
             let response = self
@@ -67,7 +76,8 @@ impl AppClient {
                     comments.push(comment);
                 }
             }
-            has_more = received == size as usize;
+            last_page = source_page;
+            has_more = received >= size as usize && source_page < MAX_COMMENT_PAGE;
             source_page += 1;
             if reviews || comments.len() >= size as usize || !has_more {
                 break;
@@ -77,7 +87,7 @@ impl AppClient {
             has_more,
             comments,
             highlights,
-            page: source_page - 1,
+            page: last_page,
         })
     }
 
@@ -90,7 +100,7 @@ impl AppClient {
         page: i64,
         size: i64,
     ) -> Result<BookCommentReplyPage, AppApiError> {
-        if reviews && kind != "novel" {
+        if (reviews && kind != "novel") || size <= 0 || page < 0 {
             return Ok(BookCommentReplyPage {
                 replies: Vec::new(),
                 page,
@@ -117,7 +127,7 @@ impl AppClient {
             .or_else(|| response.get("replies").and_then(Value::as_array))
             .cloned()
             .unwrap_or_default();
-        let has_more = items.len() == size as usize;
+        let has_more = items.len() >= size as usize;
         Ok(BookCommentReplyPage {
             replies: items.iter().filter_map(book_comment_reply).collect(),
             page,

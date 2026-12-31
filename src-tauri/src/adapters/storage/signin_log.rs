@@ -7,6 +7,10 @@ use crate::domain::signin::SigninNotice;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// 进程级签到记录读写锁，避免前台读取与后台自动签到并发写坏文件。
+static SIGNIN_LOG_LOCK: Mutex<()> = Mutex::new(());
 
 /// 会话指纹到最近一次签到结果。
 #[derive(Default, Deserialize, Serialize)]
@@ -25,6 +29,12 @@ pub(crate) struct SigninLog {
 
 impl SigninLog {
     /// 绑定应用数据目录下的记录文件。
+    ///
+    /// # 参数
+    /// - `app`：Tauri 应用句柄。
+    ///
+    /// # 错误
+    /// 应用数据目录无法解析时返回存储类错误。
     pub(crate) fn for_app(app: &tauri::AppHandle) -> AppResult<Self> {
         Ok(Self::new(
             app_data_directory(app)?.join("signin-state.json"),
@@ -32,25 +42,62 @@ impl SigninLog {
     }
 
     /// 绑定指定记录文件。
+    ///
+    /// # 参数
+    /// - `path`：记录文件路径。
     pub(crate) fn new(path: PathBuf) -> Self {
         Self { path }
     }
 
     /// 读取该会话最近一次签到结果。
+    ///
+    /// # 参数
+    /// - `cookie`：用于计算会话指纹的 App Cookie。
+    ///
+    /// # 错误
+    /// 文件读取或 JSON 解析失败时返回存储类错误。
     pub(crate) fn read(&self, cookie: &str) -> AppResult<Option<SigninNotice>> {
+        let _guard = SIGNIN_LOG_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let file: SigninLogFile = read_or_default(&self.path, "自动签到记录")?;
         Ok(file.records.get(&fingerprint(cookie)).cloned())
     }
 
-    /// 写入该会话的签到结果。
+    /// 写入该会话的签到结果；若既有记录文件损坏，则记录告警并重建后覆盖写入。
+    ///
+    /// # 参数
+    /// - `cookie`：用于计算会话指纹的 App Cookie。
+    /// - `notice`：待落盘的签到结果。
+    ///
+    /// # 错误
+    /// 原子写入失败时返回存储类错误。
     pub(crate) fn save(&self, cookie: &str, notice: &SigninNotice) -> AppResult<()> {
-        let mut file: SigninLogFile = read_or_default(&self.path, "自动签到记录")?;
+        let _guard = SIGNIN_LOG_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut file: SigninLogFile = match read_or_default(&self.path, "自动签到记录") {
+            Ok(file) => file,
+            Err(error) => {
+                log_warn!("[signin_log] 自动签到记录损坏，已重置重建：{error}");
+                SigninLogFile::default()
+            }
+        };
         file.records.insert(fingerprint(cookie), notice.clone());
         write_atomically(&self.path, &file, "自动签到记录")
     }
 
-    /// 读取尚未提示的结果，并标记为已提示。
+    /// 读取尚未提示的结果，并原子标记为已提示。
+    ///
+    /// # 参数
+    /// - `cookie`：用于计算会话指纹的 App Cookie。
+    ///
+    /// # 错误
+    /// 文件读取或原子写入失败时返回存储类错误。
     pub(crate) fn take_pending(&self, cookie: &str) -> AppResult<Option<SigninNotice>> {
+        let _guard = SIGNIN_LOG_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut file: SigninLogFile = read_or_default(&self.path, "自动签到记录")?;
         let key = fingerprint(cookie);
         let Some(notice) = file.records.get(&key).cloned() else {

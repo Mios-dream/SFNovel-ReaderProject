@@ -5,10 +5,10 @@
 //! 已登录 App 时书架、文字正文与媒体资源只使用 App；仅在没有 App 凭证时回退网页。
 //! 有声播放地址、设备登记和 App 余额只接受 App。
 //!
-//! `RemoteGateway` 的 27 个业务方法在这里直接实现，不再额外保留一层同名的
-//! `Result<_, String>` 版本；错误只在出口处转换一次。
+//! `RemoteGateway` 的业务方法在这里直接实现，错误只在出口处转换一次并保留分类。
 
 use super::app::AppClient;
+use super::is_comic_folder;
 use super::web::WebClient;
 use crate::application::ports::RemoteGateway;
 use crate::application::state::AuthSessionState;
@@ -20,7 +20,7 @@ use crate::domain::catalog::{
 use crate::domain::content::{ApiChapterContent, ImageAsset, TextChapter, TextOrigin};
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::ids::{validate_chapter_id, validate_comic_id, NovelId};
-use crate::domain::signin::{SigninContinueDays, SigninDay, SigninReward, SigninWeekItem};
+use crate::domain::signin::{SigninContinueDays, SigninReward, SigninWeekItem};
 use crate::domain::ticket::TicketLog;
 use async_trait::async_trait;
 use tauri::{AppHandle, Manager, Runtime};
@@ -47,14 +47,16 @@ impl SfSource {
 
     /// 先同步平台会话，再创建内容入口。
     ///
-    /// Android 的 WebView 会话由原生插件持有，必须在读取前同步。
+    /// Android 的会话由原生插件持有，必须在读取前通过 `AuthGateway::synchronize` 与
+    /// `AuthSessionState::apply_sync` 对齐进程内状态。
     pub(crate) async fn connect(app: &AppHandle) -> AppResult<Self> {
         #[cfg(target_os = "android")]
-        if let Some(session) = crate::adapters::platform::android::synchronize_session(app).await? {
-            *app.state::<AuthSessionState>()
-                .session
-                .lock()
-                .map_err(|_| AppError::internal("登录会话状态不可用"))? = Some(session);
+        {
+            let state = app.state::<AuthSessionState>();
+            let _guard = state.lock_mutation().await;
+            let gateway = crate::adapters::platform::NativeAuthGateway::new(app.clone());
+            let synced = crate::application::ports::AuthGateway::synchronize(&gateway).await?;
+            state.apply_sync(synced)?;
         }
         Self::new(app)
     }
@@ -201,12 +203,22 @@ impl SfSource {
     }
 
     /// 创建封面或正文插图请求。有 App 凭证时使用 App，否则使用网页。
+    ///
+    /// 发送前先校验公网地址并升级为 HTTPS，仅当目标属于 SF 官方域名时附带 Cookie。
+    ///
+    /// # 参数
+    /// - `url`：媒体资源地址。
+    /// - `referer`：来源页地址。
+    /// - `accept`：资源 MIME 接受头。
+    ///
+    /// # 错误
+    /// 地址无效或底层客户端初始化失败时返回错误。
     pub(crate) fn asset_request(
         &self,
         url: &str,
         referer: &str,
         accept: &str,
-    ) -> reqwest::RequestBuilder {
+    ) -> AppResult<reqwest::RequestBuilder> {
         if self.has_app_session() {
             self.app_client.asset_request(url, referer, accept)
         } else {
@@ -215,21 +227,24 @@ impl SfSource {
     }
 
     /// 创建 App 音频资源请求。
+    ///
+    /// 发送前由底层客户端校验公网地址并升级为 HTTPS，仅当目标属于 SF 官方域名时附带 Cookie。
+    ///
+    /// # 参数
+    /// - `url`：音频资源地址。
+    /// - `referer`：来源页地址。
+    /// - `accept`：资源 MIME 接受头。
+    ///
+    /// # 错误
+    /// 地址无效或设备身份不可用时返回错误。
     pub(crate) fn audio_asset_request(
         &self,
         url: &str,
         referer: &str,
         accept: &str,
-    ) -> reqwest::RequestBuilder {
+    ) -> AppResult<reqwest::RequestBuilder> {
         self.app_client.asset_request(url, referer, accept)
     }
-}
-
-/// 判断字符串是否可作为安全的 SF 漫画目录标识。
-fn is_comic_folder(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 100
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 #[async_trait]
@@ -418,14 +433,14 @@ impl RemoteGateway for SfSource {
             return match self.app_client.get_user_profile().await {
                 Ok(profile) => Ok(profile),
                 Err(error) => {
-                    let message = error.describe("/user");
+                    let message = error.describe();
                     log_warn!("[sfacg] App profile unavailable: {message}");
                     if error.is_session_expired() {
                         Err(AppError::unauthenticated(
                             "SF App 登录已失效，已自动退出，请重新登录 App。",
                         ))
                     } else {
-                        Err(AppError::upstream(message))
+                        Err(AppError::from(error))
                     }
                 }
             };
@@ -440,13 +455,6 @@ impl RemoteGateway for SfSource {
             };
         }
         Err(AppError::unauthenticated("请先连接 App 或网站凭证"))
-    }
-
-    async fn signin_month(&self, year: i64, month: i64) -> AppResult<Vec<SigninDay>> {
-        self.require_app("签到")?
-            .get_signin_month(year, month)
-            .await
-            .map_err(AppError::from)
     }
 
     async fn signin_continue_days(&self) -> AppResult<SigninContinueDays> {
@@ -470,7 +478,7 @@ impl RemoteGateway for SfSource {
             .map_err(AppError::from)
     }
 
-    async fn ticket_logs(&self, page: i64, size: i64) -> AppResult<Vec<TicketLog>> {
+    async fn ticket_logs(&self, page: i64, size: i64) -> AppResult<(Vec<TicketLog>, bool)> {
         self.require_app("月票纪念册")?
             .ticket_logs(page, size)
             .await
@@ -489,10 +497,6 @@ impl RemoteGateway for SfSource {
             .claim_signin_reward(config_id)
             .await
             .map_err(AppError::from)
-    }
-
-    async fn verify_account(&self) -> AppResult<()> {
-        self.account_profile().await.map(|_| ())
     }
 
     async fn login_app(&self, username: &str, password: &str) -> AppResult<String> {

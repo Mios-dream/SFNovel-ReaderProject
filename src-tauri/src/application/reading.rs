@@ -43,7 +43,6 @@ impl<'a, R: OnlineReader> ReadingService<'a, R> {
     /// - `comic_id`：漫画编号。
     /// - `chapter_id`：章节编号。
     /// - `chapter_title`：章节标题，长度必须为 1 到 300 个字符。
-    /// - `source_path`：保留的来源路径。
     ///
     /// # 错误
     /// 编号或标题非法、上游读取失败时返回错误。
@@ -52,7 +51,6 @@ impl<'a, R: OnlineReader> ReadingService<'a, R> {
         comic_id: i64,
         chapter_id: i64,
         chapter_title: String,
-        source_path: Option<String>,
     ) -> AppResult<OnlineComicChapter> {
         validate_comic_id(comic_id)?;
         validate_chapter_id(chapter_id)?;
@@ -60,9 +58,7 @@ impl<'a, R: OnlineReader> ReadingService<'a, R> {
         if title.is_empty() || title.chars().count() > 300 {
             return Err(AppError::invalid_input("漫画章节标题无效"));
         }
-        self.reader
-            .load_comic(comic_id, chapter_id, title, source_path.as_deref())
-            .await
+        self.reader.load_comic(comic_id, chapter_id, title).await
     }
 
     /// 读取在线音频流地址。

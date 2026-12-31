@@ -1,7 +1,7 @@
 //! 操作系统会话、登录窗口与原生插件适配。
 
 use crate::application::ports::AuthGateway;
-use crate::domain::auth::AuthSession;
+use crate::domain::auth::{AuthSession, AuthSync};
 use crate::domain::error::AppResult;
 use async_trait::async_trait;
 #[cfg(target_os = "android")]
@@ -38,9 +38,7 @@ pub(crate) fn initialize_device_identity(app: &tauri::AppHandle) -> AppResult<()
 /// Android 插件只有异步接口，因此在启动阶段单独等待初始化完成。
 #[cfg(target_os = "android")]
 pub(crate) async fn initialize_device_identity(app: &tauri::AppHandle) -> AppResult<()> {
-    android::initialize_device_identity(app)
-        .await
-        
+    android::initialize_device_identity(app).await
 }
 
 /// 其他桌面平台生成临时设备身份，并保存设备登记结果。
@@ -65,34 +63,36 @@ impl NativeAuthGateway {
 
 #[async_trait]
 impl AuthGateway for NativeAuthGateway {
-    /// 在 Android 上读取平台保存的会话；桌面端返回 `None`。
-    async fn synchronize(&self) -> AppResult<Option<AuthSession>> {
+    /// 从平台持久化层同步会话。
+    ///
+    /// Android 返回平台侧实时会话（已登出时为 `Synced(None)`）；其余平台不支持按需同步，
+    /// 返回 `AuthSync::Unsupported`。
+    async fn synchronize(&self) -> AppResult<AuthSync> {
         #[cfg(target_os = "android")]
         {
-            return android::synchronize_session(&self.app)
-                .await
-                ;
+            return Ok(AuthSync::Synced(
+                android::synchronize_session(&self.app).await?,
+            ));
         }
         #[cfg(not(target_os = "android"))]
         {
-            Ok(None)
+            Ok(AuthSync::Unsupported)
         }
     }
 
     /// 将 App Cookie 保存到当前平台的安全存储。
     async fn persist_app_session(&self, cookie: &str, user_name: &str) -> AppResult<()> {
-        #[cfg(target_os = "android")]
-        let _ = user_name;
         #[cfg(target_os = "windows")]
         {
             windows::persist_app_session(&self.app, cookie, user_name)?;
         }
         #[cfg(target_os = "android")]
         {
-            android::persist_app_session(&self.app, cookie)
-                .await
-                ?;
+            let _ = user_name;
+            android::persist_app_session(&self.app, cookie).await?;
         }
+        #[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
+        let _ = (cookie, user_name);
         Ok(())
     }
 
@@ -107,26 +107,21 @@ impl AuthGateway for NativeAuthGateway {
         Ok(())
     }
 
-    /// 打开当前平台的官方登录流程并返回 Web 会话。
+    /// 打开当前平台的官方登录流程并返回 Web 会话；用户取消时返回 `Ok(None)`。
     async fn start_official_login(&self) -> AppResult<Option<AuthSession>> {
         #[cfg(target_os = "windows")]
         {
-            return windows::start_official_login(&self.app)
-                .await
-                .map(Some)
-                ;
+            return windows::start_official_login(&self.app).await;
         }
         #[cfg(target_os = "android")]
         {
-            android::start_official_login(&self.app)
-                .await
-                ?;
-            return android::synchronize_session(&self.app)
-                .await
-                ;
+            if !android::start_official_login(&self.app).await? {
+                return Ok(None);
+            }
+            return android::synchronize_session(&self.app).await;
         }
         #[cfg(all(not(target_os = "android"), not(target_os = "windows")))]
-        Err(AppError::internal(
+        Err(crate::domain::error::AppError::internal(
             "官方网页登录目前仅支持 Windows 和 Android",
         ))
     }
@@ -134,9 +129,7 @@ impl AuthGateway for NativeAuthGateway {
     /// 清除所有平台会话。
     async fn clear_all(&self) -> AppResult<()> {
         #[cfg(target_os = "android")]
-        android::clear_session(&self.app)
-            .await
-            ?;
+        android::clear_session(&self.app).await?;
         #[cfg(target_os = "windows")]
         {
             windows::clear_app_session(&self.app)?;
@@ -148,9 +141,7 @@ impl AuthGateway for NativeAuthGateway {
     /// 仅清除 App 会话。
     async fn clear_app(&self) -> AppResult<()> {
         #[cfg(target_os = "android")]
-        android::clear_app_session(&self.app)
-            .await
-            ?;
+        android::clear_app_session(&self.app).await?;
         #[cfg(target_os = "windows")]
         windows::clear_app_session(&self.app)?;
         Ok(())
@@ -159,9 +150,7 @@ impl AuthGateway for NativeAuthGateway {
     /// 仅清除 Web 会话。
     async fn clear_web(&self) -> AppResult<()> {
         #[cfg(target_os = "android")]
-        android::clear_web_session(&self.app)
-            .await
-            ?;
+        android::clear_web_session(&self.app).await?;
         #[cfg(target_os = "windows")]
         windows::clear_web_session(&self.app)?;
         Ok(())

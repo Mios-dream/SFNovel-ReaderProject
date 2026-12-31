@@ -21,13 +21,15 @@ struct PersistedDeviceIdentity {
     device_id: String,
 }
 
-/// 恢复或生成设备身份，加密落盘并安装到进程全局状态。
+/// 恢复或生成设备身份，并在必要时加密落盘后安装到进程全局状态。
+///
+/// 若磁盘已有合法的 v2 设备身份且编号已规范为小写，直接复用而不再重复加密覆写文件。
 ///
 /// # 参数
 /// - `app`：Tauri 应用句柄。
 ///
 /// # 错误
-/// 路径解析、文件读取、加密写入或设备身份生成失败时返回错误消息。
+/// 路径解析、加密写入或设备身份生成失败时返回错误消息。
 pub(crate) fn initialize_device_identity(app: &tauri::AppHandle) -> AppResult<()> {
     let path = app
         .path()
@@ -39,24 +41,33 @@ pub(crate) fn initialize_device_identity(app: &tauri::AppHandle) -> AppResult<()
         .and_then(|encrypted| unprotect_auth_data(&encrypted).ok())
         .and_then(|payload| serde_json::from_slice::<PersistedDeviceIdentity>(&payload).ok())
         .filter(|identity| identity.version == 2 && is_valid_uuid(&identity.device_id));
-    let profile = match stored {
-        Some(identity) => DeviceProfile {
-            device_id: identity.device_id.to_lowercase(),
-            ..DeviceProfile::generate()
-        },
+    let (profile, needs_persist) = match stored {
+        Some(identity) => {
+            let normalized = identity.device_id.to_lowercase();
+            let changed = normalized != identity.device_id;
+            (
+                DeviceProfile {
+                    device_id: normalized,
+                    ..DeviceProfile::generate()
+                },
+                changed,
+            )
+        }
         None => {
             if path.is_file() {
                 let _ = fs::remove_file(&path);
             }
-            DeviceProfile::generate()
+            (DeviceProfile::generate(), true)
         }
     };
-    let payload = serde_json::to_vec(&PersistedDeviceIdentity {
-        version: 2,
-        device_id: profile.device_id.clone(),
-    })
-    .map_err(|error| AppError::storage(format!("无法序列化设备身份：{error}")))?;
-    write_encrypted(&path, &payload)?;
+    if needs_persist {
+        let payload = serde_json::to_vec(&PersistedDeviceIdentity {
+            version: 2,
+            device_id: profile.device_id.clone(),
+        })
+        .map_err(|error| AppError::storage(format!("无法序列化设备身份：{error}")))?;
+        write_encrypted(&path, &payload)?;
+    }
     install_device_state_path(path.with_file_name("device-state.json"));
     install_device_profile(profile);
     Ok(())

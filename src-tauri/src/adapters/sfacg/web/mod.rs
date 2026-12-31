@@ -10,7 +10,5 @@ mod client;
 mod content;
 /// 轻量 HTML 与 JavaScript 字段解析工具。
 mod html;
-/// VIP 订阅提示图识别。
-mod placeholder;
 
 pub(crate) use client::WebClient;

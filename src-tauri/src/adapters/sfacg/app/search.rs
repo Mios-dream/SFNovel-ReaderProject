@@ -1,6 +1,9 @@
+//! 公开作品搜索接口与作品摘要对象转换。
+
 use super::error::AppApiError;
 use super::parsing::{json_bool_field, json_i64_field, json_text_field, parse_tags};
 use super::AppClient;
+use crate::adapters::sfacg::is_comic_folder;
 use crate::domain::catalog::{NovelCoverOption, SearchNovel};
 use serde_json::Value;
 
@@ -72,11 +75,7 @@ pub(super) fn search_novel(item: &Value, kind: &str) -> Option<SearchNovel> {
         source_path: (kind == "comic")
             .then(|| json_text_field(item, &["folderName", "sourcePath"]))
             .flatten()
-            .filter(|value| {
-                !value.is_empty()
-                    && value.len() <= 100
-                    && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            }),
+            .filter(|value| is_comic_folder(value)),
         description: json_text_field(item, &["intro", "description"]),
         tags: parse_tags(
             item.get("sysTags")

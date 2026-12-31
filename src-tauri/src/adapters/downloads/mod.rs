@@ -5,12 +5,12 @@ mod registry;
 
 use crate::adapters::sfacg::source::SfSource;
 use crate::adapters::storage::NativeStorage;
-use crate::application::ports::DownloadGateway;
-use crate::application::ports::RemoteGateway;
+use crate::application::ports::{DownloadGateway, LibraryStore, RemoteGateway};
 use crate::domain::download::{DownloadJob, MediaKind};
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::ids::NovelId;
 use async_trait::async_trait;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::Manager;
 
@@ -56,7 +56,7 @@ impl NativeDownloadGateway {
         }
     }
 
-    /// 创建任务、取消标记和恢复参数，并持久化初始状态。
+    /// 创建任务、取消标记、运行代数和恢复参数，并持久化初始状态。
     ///
     /// # 参数
     /// - `kind`：媒体类型。
@@ -76,7 +76,7 @@ impl NativeDownloadGateway {
         source_path: Option<String>,
         title: String,
         chapter_ids: Vec<i64>,
-    ) -> AppResult<(DownloadJob, Arc<std::sync::atomic::AtomicBool>)> {
+    ) -> AppResult<(DownloadJob, Arc<AtomicBool>, u64)> {
         let state = self.state();
         let created = registry::create(
             &state,
@@ -87,7 +87,10 @@ impl NativeDownloadGateway {
             title,
             chapter_ids,
         )?;
-        registry::persist(&self.app, &state)?;
+        if let Err(error) = registry::persist(&self.app, &state) {
+            registry::rollback_created(&state, &created.0.id);
+            return Err(error);
+        }
         Ok(created)
     }
 }
@@ -102,9 +105,8 @@ impl DownloadGateway for NativeDownloadGateway {
         chapter_ids: Vec<i64>,
     ) -> AppResult<DownloadJob> {
         self.ensure_storage().await?;
-        // 任务快照只保存基础整数编号，进入队列前统一取回。
         let novel_id = novel_id.get();
-        let (job, cancelled) = self.enqueue(
+        let (job, cancelled, run_id) = self.enqueue(
             MediaKind::Text,
             novel_id,
             None,
@@ -115,6 +117,7 @@ impl DownloadGateway for NativeDownloadGateway {
         engine::spawn_text(
             self.app.clone(),
             job.id.clone(),
+            run_id,
             novel_id,
             job.title.clone(),
             chapter_ids,
@@ -142,7 +145,7 @@ impl DownloadGateway for NativeDownloadGateway {
             None => source.audio_album_id(novel_id, Some(&title)).await?,
         };
         let novel_id = novel_id.get();
-        let (job, cancelled) = self.enqueue(
+        let (job, cancelled, run_id) = self.enqueue(
             MediaKind::Audio,
             novel_id,
             Some(album_id),
@@ -153,6 +156,7 @@ impl DownloadGateway for NativeDownloadGateway {
         engine::spawn_audio(
             self.app.clone(),
             job.id.clone(),
+            run_id,
             novel_id,
             Some(album_id),
             job.title.clone(),
@@ -171,7 +175,7 @@ impl DownloadGateway for NativeDownloadGateway {
         chapter_ids: Vec<i64>,
     ) -> AppResult<DownloadJob> {
         self.ensure_storage().await?;
-        let (job, cancelled) = self.enqueue(
+        let (job, cancelled, run_id) = self.enqueue(
             MediaKind::Comic,
             comic_id,
             Some(comic_id),
@@ -182,6 +186,7 @@ impl DownloadGateway for NativeDownloadGateway {
         engine::spawn_comic(
             self.app.clone(),
             job.id.clone(),
+            run_id,
             comic_id,
             source_path,
             job.title.clone(),
@@ -196,23 +201,27 @@ impl DownloadGateway for NativeDownloadGateway {
         registry::list(&self.state())
     }
 
-    /// 请求暂停任务并持久化状态。
+    /// 请求暂停任务、唤醒排队等待者并持久化状态。
     fn pause(&self, job_id: &str) -> AppResult<DownloadJob> {
         let state = self.state();
-        registry::pause(&self.app, &state, job_id)
+        let job = registry::pause(&self.app, &state, job_id)?;
+        engine::wake_waiters();
+        Ok(job)
     }
 
     /// 恢复已暂停任务并重新启动对应媒体执行器。
     fn resume(&self, job_id: &str) -> AppResult<DownloadJob> {
         let state = self.state();
-        let (job, spec, cancelled) = registry::prepare_resume(&self.app, &state, job_id)?;
-        engine::spawn_from_spec(self.app.clone(), job.id.clone(), spec, cancelled);
-        registry::get(&state, &job.id)
+        let (job, spec, cancelled, run_id) = registry::prepare_resume(&self.app, &state, job_id)?;
+        engine::spawn_from_spec(self.app.clone(), job.id.clone(), run_id, spec, cancelled);
+        Ok(job)
     }
 
-    /// 删除任务及恢复参数。
+    /// 删除任务及恢复参数，并唤醒排队等待者。
     fn delete(&self, job_id: &str) -> AppResult<()> {
-        registry::delete(&self.app, &self.state(), job_id)
+        registry::delete(&self.app, &self.state(), job_id)?;
+        engine::wake_waiters();
+        Ok(())
     }
 
     /// 从磁盘快照恢复任务列表。

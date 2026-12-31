@@ -62,7 +62,13 @@ internal object AutoSigninNotifier {
      * 发一条需要用户介入的失败通知，同一业务日最多提醒一次。
      *
      * 周期任务每 2 小时重跑一次，登录失效在用户重新登录前不会自愈，不去重会整天
-     * 重复弹。原因未知或拿不到业务日时直接跳过；未授权时静默返回，不记录去重。
+     * 重复弹。原因未知或拿不到业务日时直接跳过；仅在通知确实发送后才记录去重日，
+     * 避免用户稍后开启通知权限后错过提醒。
+     *
+     * @param context 应用上下文。
+     * @param day 业务日标识（如 `2026-01-01`）。
+     * @param reason 失败原因（仅 `login` 与 `risk` 提醒）。
+     * @param message 通知正文。
      */
     @SuppressLint("MissingPermission")
     fun notifyFailureOnce(context: Context, day: String, reason: String, message: String) {
@@ -74,15 +80,24 @@ internal object AutoSigninNotifier {
         if (day.isBlank()) return
         val prefs = context.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
         if (prefs.getString(ALERT_DAY_KEY, null) == day) return
-        send(context, title, message, android.R.drawable.stat_notify_error)
-        prefs.edit().putString(ALERT_DAY_KEY, day).apply()
+        if (send(context, title, message, android.R.drawable.stat_notify_error)) {
+            prefs.edit().putString(ALERT_DAY_KEY, day).apply()
+        }
     }
 
-    /** 发送一条签到结果通知；未授权时静默跳过，不抛异常。 */
+    /**
+     * 发送一条签到结果通知；未授权或系统服务不可用时静默跳过并返回 `false`。
+     *
+     * @param context 应用上下文。
+     * @param title 通知标题。
+     * @param message 通知正文。
+     * @param icon 状态栏小图标资源 ID。
+     * @return 实际调用系统 `notify()` 后返回 `true`，跳过时返回 `false`。
+     */
     @SuppressLint("MissingPermission")
-    private fun send(context: Context, title: String, message: String, icon: Int) {
-        if (!canNotify(context)) return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    private fun send(context: Context, title: String, message: String, icon: Int): Boolean {
+        if (!canNotify(context)) return false
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
         ensureChannel(manager)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(icon)
@@ -94,6 +109,7 @@ internal object AutoSigninNotifier {
             .setContentIntent(openAppIntent(context))
             .build()
         NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        return true
     }
 
     /** Android 8 起通知必须归属渠道；重复创建同名渠道无副作用。 */

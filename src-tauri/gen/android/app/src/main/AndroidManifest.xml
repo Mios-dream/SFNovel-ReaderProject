@@ -33,6 +33,7 @@
         </activity>
         <activity
             android:name=".SfacgLoginActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:exported="false"
             android:label="SF 账号登录" />
 

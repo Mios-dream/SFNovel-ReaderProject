@@ -6,28 +6,16 @@
 //! 登录失效与风控这类需要用户介入的失败附带提醒原因，由 Java 侧按业务日提醒一次；
 //! 其余失败靠自动重试或下个周期自愈，不打扰用户。
 
+use super::device::{merge_device_profile, AndroidDeviceProfilePayload};
 use crate::adapters::sfacg::device::{
-    install_device_profile, install_device_state_path, is_valid_uuid, DeviceProfile,
+    device_profile, install_device_profile, install_device_state_path,
 };
 use crate::adapters::storage::SigninLog;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::signin::{business_day, is_maintenance, is_signed_on, SigninNotice};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::path::PathBuf;
 use std::time::SystemTime;
-
-/// Java 侧传入的设备特征，字段齐全且非可选。
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AutoSigninDeviceProfile {
-    device_id: String,
-    sdk: u32,
-    abi: String,
-    manufacturer: String,
-    origin_ua: String,
-    #[serde(rename = "webViewUA")]
-    web_view_ua: String,
-}
 
 /// 返回给 Java 侧的签到结论。
 #[derive(Serialize)]
@@ -63,6 +51,8 @@ impl AutoSigninOutcome {
 
 /// 执行一次自动签到并返回面向日志的结论。
 ///
+/// 若前台进程已经初始化 `DEVICE_PROFILE`，则直接复用而不覆写，避免后台任务干扰前台状态。
+///
 /// # 参数
 /// - `data_dir`：应用数据目录，用于定位设备登记状态与签到记录。
 /// - `cookie`：App 会话 Cookie。
@@ -81,21 +71,27 @@ fn run_auto_signin(
             "上游维护时段（0-1 点），跳过自动签到".to_string(),
         ));
     }
-    let profile = serde_json::from_str::<AutoSigninDeviceProfile>(&device_json)
-        .map_err(|error| AppError::invalid_input(format!("Android 设备信息无效：{error}")))?;
-    let device = auto_signin_device(profile)?;
     let directory = PathBuf::from(data_dir);
     install_device_state_path(directory.join("device-state.json"));
-    install_device_profile(device);
-    let client = crate::adapters::sfacg::app::AppClient::new(Some(cookie.clone()))?;
-    if !client.has_session() {
+    if device_profile().is_err() {
+        let profile = serde_json::from_str::<AndroidDeviceProfilePayload>(&device_json)
+            .map_err(|error| AppError::invalid_input(format!("Android 设备信息无效：{error}")))?;
+        let device = merge_device_profile(profile)?;
+        install_device_profile(device);
+    }
+    let client = crate::adapters::sfacg::app::AppClient::new(Some(cookie))?;
+    let Some(session_cookie) = client
+        .has_session()
+        .then(|| client.session_cookie())
+        .flatten()
+    else {
         return Ok(AutoSigninOutcome::done(
             "App 会话不可用，跳过自动签到".to_string(),
         ));
-    }
+    };
     let day = business_day(now);
     let log = SigninLog::new(directory.join("signin-state.json"));
-    let previous = match log.read(&cookie) {
+    let previous = match log.read(session_cookie) {
         Ok(notice) => notice,
         Err(error) => {
             log_warn!("自动签到记录不可读：{error}");
@@ -120,7 +116,7 @@ fn run_auto_signin(
     let signed = matches!(result.as_ref(), Ok(true));
     let notify_reason = result.as_ref().err().and_then(attention_reason);
     let notice = SigninNotice::new(&day, result, previous.as_ref());
-    if let Err(error) = log.save(&cookie, &notice) {
+    if let Err(error) = log.save(session_cookie, &notice) {
         log_warn!("自动签到记录写入失败：{error}");
     }
     Ok(AutoSigninOutcome {
@@ -130,34 +126,6 @@ fn run_auto_signin(
         day,
         message: format!("{} {}", notice.day, notice.message),
     })
-}
-
-/// 用 Java 侧采集值覆盖随机生成的设备特征，空值保留原值。
-///
-/// # 参数
-/// - `profile`：Java 侧传入的设备特征。
-fn auto_signin_device(profile: AutoSigninDeviceProfile) -> AppResult<DeviceProfile> {
-    if !is_valid_uuid(&profile.device_id) {
-        return Err(AppError::invalid_input("Android 设备编号无效"));
-    }
-    let mut device = DeviceProfile::generate();
-    device.device_id = profile.device_id.to_lowercase();
-    if profile.sdk > 0 {
-        device.sdk = profile.sdk;
-    }
-    if !profile.abi.trim().is_empty() {
-        device.abi = profile.abi;
-    }
-    if !profile.manufacturer.trim().is_empty() {
-        device.manufacturer = profile.manufacturer.to_lowercase();
-    }
-    if !profile.origin_ua.trim().is_empty() {
-        device.origin_ua = profile.origin_ua;
-    }
-    if !profile.web_view_ua.trim().is_empty() {
-        device.web_view_ua = profile.web_view_ua;
-    }
-    Ok(device)
 }
 
 /// 登录失效、风控或任务取消时重复尝试没有意义，只在其余错误上重试。
@@ -181,9 +149,11 @@ fn attention_reason(error: &AppError) -> Option<&'static str> {
 
 /// Java 侧 `AutoSigninBridge.run` 的原生实现。
 ///
-/// 符号名必须按 JNI 规则转义包名里的下划线：`sf_novel_flow` 中的 `_` 写作 `_1`，
-/// 即 `sf_1novel_1flow`。不转义时 JVM 会去查找一个不存在的符号并抛
-/// `UnsatisfiedLinkError`，且这个错误只在真正调用时才会暴露。
+/// FFI 边界全程由 `catch_unwind` 拦截 panic，防止跨 `extern "system"` 触发进程 `SIGABRT`；
+/// 构造返回字符串前检查并清理挂起的 JNI 异常；若最终仍无法分配返回字符串，则向 JVM 抛出
+/// `java/lang/RuntimeException` 后再返回空指针，避免违反 Kotlin 非空返回契约。
+///
+/// 符号名按 JNI 规则将包名 `sf_novel_flow` 中的 `_` 转义为 `_1`（即 `sf_1novel_1flow`）。
 #[no_mangle]
 pub extern "system" fn Java_com_sansan_sf_1novel_1flow_AutoSigninBridge_run<'local>(
     mut env: jni::JNIEnv<'local>,
@@ -192,27 +162,50 @@ pub extern "system" fn Java_com_sansan_sf_1novel_1flow_AutoSigninBridge_run<'loc
     cookie: jni::objects::JString<'local>,
     device_json: jni::objects::JString<'local>,
 ) -> jni::sys::jstring {
-    let result = (|| -> AppResult<AutoSigninOutcome> {
-        let data_dir = java_string(&mut env, &data_dir)?;
-        let cookie = java_string(&mut env, &cookie)?;
-        let device_json = java_string(&mut env, &device_json)?;
-        run_auto_signin(data_dir, cookie, device_json)
-    })();
-    let outcome = match result {
+    let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = (|| -> AppResult<AutoSigninOutcome> {
+            let data_dir = java_string(&mut env, &data_dir)?;
+            let cookie = java_string(&mut env, &cookie)?;
+            let device_json = java_string(&mut env, &device_json)?;
+            run_auto_signin(data_dir, cookie, device_json)
+        })();
+        match result {
+            Ok(outcome) => outcome,
+            Err(error) => AutoSigninOutcome {
+                needs_retry: should_retry(&error),
+                signed: false,
+                notify_reason: attention_reason(&error),
+                day: business_day(SystemTime::now()),
+                message: format!("自动签到失败：{error}"),
+            },
+        }
+    })) {
         Ok(outcome) => outcome,
-        Err(error) => AutoSigninOutcome {
-            needs_retry: should_retry(&error),
+        Err(_) => AutoSigninOutcome {
+            needs_retry: true,
             signed: false,
-            notify_reason: attention_reason(&error),
-            day: business_day(SystemTime::now()),
-            message: format!("自动签到失败：{error}"),
+            notify_reason: None,
+            day: String::new(),
+            message: "自动签到发生内部异常".to_string(),
         },
     };
-    let payload = serde_json::to_string(&outcome)
-        .unwrap_or_else(|_| "{\"retry\":true,\"message\":\"自动签到结果序列化失败\"}".to_string());
-    env.new_string(payload)
-        .map(jni::objects::JString::into_raw)
-        .unwrap_or(std::ptr::null_mut())
+    let payload = serde_json::to_string(&outcome).unwrap_or_else(|_| {
+        "{\"retry\":true,\"signed\":false,\"day\":\"\",\"message\":\"自动签到结果序列化失败\"}"
+            .to_string()
+    });
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    match env.new_string(payload) {
+        Ok(text) => text.into_raw(),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            let _ = env.throw_new("java/lang/RuntimeException", "无法创建自动签到结果字符串");
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// 读取 JNI 字符串参数。

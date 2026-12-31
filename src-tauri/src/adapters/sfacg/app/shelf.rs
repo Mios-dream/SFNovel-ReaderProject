@@ -1,6 +1,9 @@
+//! App 书架读取与收藏增删接口。
+
 use super::error::AppApiError;
 use super::parsing::{json_i64_field, json_text_field};
 use super::AppClient;
+use crate::adapters::sfacg::is_comic_folder;
 use crate::domain::catalog::{PublicShelf, PublicShelfItem};
 use serde_json::{json, Value};
 use std::cell::Cell;
@@ -232,21 +235,29 @@ fn parse_bookshelf(response: &Value) -> Result<PublicShelf, AppApiError> {
 
 /// 挑选加入书架的目标口袋分组。
 ///
-/// 分组列表顺序不固定，实测第一个是 typeId=4 的「对话小说」，直接取第一个会把
-/// 普通小说加进错误分类。这里优先按 `ShelfTarget.type_id` 匹配，再按 expand
-/// 里的条目数组兜底；同类型有多个分组时优先选 `canModify=false` 的系统默认分组。
+/// 分组列表顺序不固定，实测第一个可能是 `typeId=4` 的「对话小说」，而且同样可能带有
+/// `expand.novels`。因此先严格按 `typeId == Some(target.type_id)` 筛选，只有不存在匹配
+/// `typeId` 的分组时才回退到 `expand.<array_key>`；同类型存在多个分组时优先选
+/// `canModify=false` 的系统默认分组。
 fn pocket_id_for(response: &Value, target: &ShelfTarget) -> Option<i64> {
-    let matches: Vec<&Value> = response
-        .as_array()?
+    let pockets = response.as_array()?;
+    let by_type: Vec<&Value> = pockets
         .iter()
-        .filter(|pocket| {
-            pocket.get("typeId").and_then(Value::as_i64) == Some(target.type_id)
-                || pocket
+        .filter(|pocket| pocket.get("typeId").and_then(Value::as_i64) == Some(target.type_id))
+        .collect();
+    let matches = if !by_type.is_empty() {
+        by_type
+    } else {
+        pockets
+            .iter()
+            .filter(|pocket| {
+                pocket
                     .get("expand")
                     .and_then(|expand| expand.get(target.array_key))
                     .is_some()
-        })
-        .collect();
+            })
+            .collect()
+    };
     let chosen = matches
         .iter()
         .find(|pocket| pocket.get("canModify").and_then(Value::as_bool) == Some(false))
@@ -332,8 +343,7 @@ fn shelf_comic(value: &Value) -> Option<PublicShelfItem> {
             &["comicCover", "coverBig", "coverMedium", "coverSmall"],
         )
         .unwrap_or_default(),
-        source_path: json_text_field(value, &["folderName"]).filter(|folder| {
-            folder.len() <= 100 && folder.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        }),
+        source_path: json_text_field(value, &["folderName"])
+            .filter(|folder| is_comic_folder(folder)),
     })
 }

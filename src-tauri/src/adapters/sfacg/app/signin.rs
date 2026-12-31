@@ -1,28 +1,15 @@
+//! 连续签到、本周记录、签到奖励与提交签到接口。
+
 use super::error::AppApiError;
 use super::parsing::{json_bool_field, json_i64_field, json_text_field};
 use super::AppClient;
-use crate::domain::signin::{
-    SigninContinueDays, SigninDay, SigninPrize, SigninReward, SigninWeekItem,
-};
+use crate::domain::signin::{SigninContinueDays, SigninPrize, SigninReward, SigninWeekItem};
 use serde_json::Value;
 
 impl AppClient {
-    /// 读取指定月份的签到日期。
-    pub(crate) async fn get_signin_month(
-        &self,
-        year: i64,
-        month: i64,
-    ) -> Result<Vec<SigninDay>, AppApiError> {
-        let query = [("year", year.to_string()), ("month", month.to_string())];
-        let response = self.get_data_uncached("/user/newSignInfo", &query).await?;
-        parse_days(&response)
-    }
-
-    /// 读取连续签到摘要。
+    /// 读取连续签到摘要（不写入进程内缓存）。
     pub(crate) async fn get_signin_continue_days(&self) -> Result<SigninContinueDays, AppApiError> {
-        let response = self
-            .get_data_uncached("/user/sign/continueDay", &[])
-            .await?;
+        let response = self.get_data_typed("/user/sign/continueDay", &[]).await?;
         if !response.is_object() {
             return Err(AppApiError::local("SF 签到连续天数返回格式无效".to_string()));
         }
@@ -34,16 +21,16 @@ impl AppClient {
         })
     }
 
-    /// 读取本周签到记录。
+    /// 读取本周签到记录（不写入进程内缓存）。
     pub(crate) async fn get_signin_week(&self) -> Result<Vec<SigninWeekItem>, AppApiError> {
-        let response = self.get_data_uncached("/user/sign/week", &[]).await?;
+        let response = self.get_data_typed("/user/sign/week", &[]).await?;
         parse_week(&response)
     }
 
-    /// 读取签到奖励记录。
+    /// 读取签到奖励记录（不写入进程内缓存）。
     pub(crate) async fn get_signin_rewards(&self) -> Result<Vec<SigninReward>, AppApiError> {
         let query = [("page", "0".to_string()), ("size", "100".to_string())];
-        let response = self.get_data_uncached("/user/sign/reward", &query).await?;
+        let response = self.get_data_typed("/user/sign/reward", &query).await?;
         parse_rewards(&response)
     }
 
@@ -66,26 +53,6 @@ impl AppClient {
         .await
         .map(|_| ())
     }
-}
-
-/// 解析已签到日期数组。
-fn parse_days(value: &Value) -> Result<Vec<SigninDay>, AppApiError> {
-    let items = value
-        .as_array()
-        .ok_or_else(|| AppApiError::local("SF 签到月历未返回日期列表".to_string()))?;
-    Ok(items
-        .iter()
-        .filter_map(|item| {
-            let year = json_i64_field(item, &["year"])?;
-            let month = json_i64_field(item, &["month"])?;
-            let day = json_i64_field(item, &["day"])?;
-            ((1..=12).contains(&month) && (1..=31).contains(&day)).then_some(SigninDay {
-                year,
-                month,
-                day,
-            })
-        })
-        .collect())
 }
 
 /// 解析本周签到记录。

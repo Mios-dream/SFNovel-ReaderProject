@@ -89,21 +89,21 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
         size: i64,
         reviews: bool,
     ) -> AppResult<BookCommentPage> {
-        validate_novel_id(novel_id)?;
-        if !(0..=100).contains(&page) {
-            return Err(AppError::invalid_input("评论页码无效"));
-        }
-        if !(1..=50).contains(&size) {
-            return Err(AppError::invalid_input("评论数量无效"));
-        }
         match kind {
-            "novel" | "comic" => {}
+            "novel" | "comic" => validate_work_id(kind, novel_id)?,
             "audio" => {
+                validate_work_id(kind, novel_id)?;
                 validate_album_id(
                     media_id.ok_or_else(|| AppError::invalid_input("有声作品缺少专辑编号"))?,
                 )?;
             }
             _ => return Err(AppError::invalid_input("不支持的评论类型")),
+        }
+        if !(0..=100).contains(&page) {
+            return Err(AppError::invalid_input("评论页码无效"));
+        }
+        if !(1..=50).contains(&size) {
+            return Err(AppError::invalid_input("评论数量无效"));
         }
         self.remote
             .book_comments(kind, novel_id, media_id, page, size, reviews)
@@ -176,13 +176,14 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
 
     /// 读取文字分卷目录并标记本地已有章节。
     ///
-    /// 联网成功时以最新目录覆盖缓存；请求失败或返回空目录时回退缓存。
+    /// 联网成功时以最新目录覆盖缓存；遇到鉴权失效或风控时直接返回错误，
+    /// 其他请求失败或空目录时才回退缓存。
     ///
     /// # 参数
     /// - `novel_id`：正整数小说编号。
     ///
     /// # 错误
-    /// 编号非法、无可用目录且无缓存或本地书库读取失败时返回错误。
+    /// 编号非法、鉴权或风控失败、无可用目录且无缓存或本地书库读取失败时返回错误。
     pub(crate) async fn chapter_volumes(&self, novel_id: NovelId) -> AppResult<Vec<ChapterVolume>> {
         let key = format!("novel-{}", novel_id.get());
         let mut volumes = match self.remote.text_volumes(novel_id).await {
@@ -194,6 +195,7 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
                 .cached::<Vec<ChapterVolume>>(&key)
                 .filter(|volumes| !volumes.is_empty())
                 .ok_or_else(|| AppError::not_found("该作品没有可用的小说章节"))?,
+            Err(error) if should_block_cache_fallback(&error) => return Err(error),
             Err(error) => self
                 .cached::<Vec<ChapterVolume>>(&key)
                 .filter(|volumes| !volumes.is_empty())
@@ -216,7 +218,8 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
 
     /// 读取有声目录；未提供专辑编号时先按标题解析。
     ///
-    /// 联网成功时以最新目录覆盖缓存；请求失败时回退缓存并重新合并下载状态。
+    /// 联网成功时统一以解析后的专辑编号写入缓存（未指定编号时同时写入
+    /// `auto` 键供离线回退）；遇到鉴权失效或风控时直接返回错误，不回退缓存。
     ///
     /// # 参数
     /// - `novel_id`：小说编号。
@@ -224,36 +227,62 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
     /// - `title_hint`：用于消歧或查找专辑的标题提示。
     ///
     /// # 错误
-    /// 编号非法、专辑无法确定、无可用缓存或本地书库读取失败时返回错误。
+    /// 编号非法、鉴权或风控失败、专辑无法确定、无可用缓存或本地书库读取失败时返回错误。
     pub(crate) async fn audio_catalog(
         &self,
         novel_id: NovelId,
         album_id: Option<i64>,
         title_hint: Option<String>,
     ) -> AppResult<AudioCatalog> {
-        let album_id = match album_id {
+        let explicit_album_id = match album_id {
             Some(album_id) => {
                 validate_album_id(album_id)?;
                 Some(album_id)
             }
             None => None,
         };
-        let key = format!(
-            "audio-{}-{}",
-            novel_id.get(),
-            album_id
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| "auto".to_string())
-        );
-        let catalog = match self
-            .fetch_audio_catalog(novel_id, album_id, title_hint.as_deref())
-            .await
-        {
-            Ok(catalog) => {
-                self.cache_catalog(&key, &catalog);
-                catalog
+        let auto_key = format!("audio-{}-auto", novel_id.get());
+        let catalog = match explicit_album_id {
+            Some(album_id) => {
+                let key = format!("audio-{}-{album_id}", novel_id.get());
+                match self
+                    .fetch_audio_catalog(album_id, title_hint.as_deref())
+                    .await
+                {
+                    Ok(catalog) => {
+                        self.cache_catalog(&key, &catalog);
+                        catalog
+                    }
+                    Err(error) if should_block_cache_fallback(&error) => return Err(error),
+                    Err(error) => self.cached::<AudioCatalog>(&key).ok_or(error)?,
+                }
             }
-            Err(error) => self.cached::<AudioCatalog>(&key).ok_or(error)?,
+            None => match self
+                .remote
+                .audio_album_id(novel_id, title_hint.as_deref())
+                .await
+            {
+                Ok(resolved_id) => {
+                    let resolved_key = format!("audio-{}-{resolved_id}", novel_id.get());
+                    match self
+                        .fetch_audio_catalog(resolved_id, title_hint.as_deref())
+                        .await
+                    {
+                        Ok(catalog) => {
+                            self.cache_catalog(&resolved_key, &catalog);
+                            self.cache_catalog(&auto_key, &catalog);
+                            catalog
+                        }
+                        Err(error) if should_block_cache_fallback(&error) => return Err(error),
+                        Err(error) => self
+                            .cached::<AudioCatalog>(&resolved_key)
+                            .or_else(|| self.cached::<AudioCatalog>(&auto_key))
+                            .ok_or(error)?,
+                    }
+                }
+                Err(error) if should_block_cache_fallback(&error) => return Err(error),
+                Err(error) => self.cached::<AudioCatalog>(&auto_key).ok_or(error)?,
+            },
         };
         let downloaded = self.store.downloaded_ids(
             MediaKind::Audio,
@@ -278,14 +307,9 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
     /// 请求远端有声目录；下载状态由调用方合并。
     async fn fetch_audio_catalog(
         &self,
-        novel_id: NovelId,
-        album_id: Option<i64>,
+        album_id: i64,
         title_hint: Option<&str>,
     ) -> AppResult<AudioCatalog> {
-        let album_id = match album_id {
-            Some(album_id) => album_id,
-            None => self.remote.audio_album_id(novel_id, title_hint).await?,
-        };
         let (title, chapters) = self.remote.audio_catalog(album_id, title_hint).await?;
         Ok(AudioCatalog {
             title,
@@ -307,7 +331,8 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
 
     /// 读取漫画目录并标记本地已有章节。
     ///
-    /// 联网成功时以最新目录覆盖缓存；请求失败时回退缓存并重新合并下载状态。
+    /// 联网成功时以最新目录覆盖缓存；遇到鉴权失效或风控时直接返回错误，
+    /// 其他请求失败时回退缓存并重新合并下载状态。
     ///
     /// # 参数
     /// - `comic_id`：漫画编号。
@@ -315,7 +340,7 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
     /// - `title_hint`：用于生成标题回退值的提示。
     ///
     /// # 错误
-    /// 编号非法、无可用缓存或本地书库读取失败时返回错误。
+    /// 编号非法、鉴权或风控失败、无可用缓存或本地书库读取失败时返回错误。
     pub(crate) async fn comic_catalog(
         &self,
         comic_id: i64,
@@ -332,6 +357,7 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
                 self.cache_catalog(&key, &catalog);
                 catalog
             }
+            Err(error) if should_block_cache_fallback(&error) => return Err(error),
             Err(error) => self.cached::<ComicCatalog>(&key).ok_or(error)?,
         };
         let downloaded = self.store.downloaded_ids(
@@ -446,10 +472,10 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
         novel_id: i64,
         media_id: Option<i64>,
     ) -> AppResult<()> {
-        validate_novel_id(novel_id)?;
         match kind {
-            "novel" | "comic" => {}
+            "novel" | "comic" => validate_work_id(kind, novel_id)?,
             "audio" => {
+                validate_work_id(kind, novel_id)?;
                 validate_album_id(
                     media_id.ok_or_else(|| AppError::invalid_input("有声作品缺少专辑编号"))?,
                 )?;
@@ -474,10 +500,10 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
         novel_id: i64,
         media_id: Option<i64>,
     ) -> AppResult<()> {
-        validate_novel_id(novel_id)?;
         match kind {
-            "novel" | "comic" => {}
+            "novel" | "comic" => validate_work_id(kind, novel_id)?,
             "audio" => {
+                validate_work_id(kind, novel_id)?;
                 validate_album_id(
                     media_id.ok_or_else(|| AppError::invalid_input("有声作品缺少专辑编号"))?,
                 )?;
@@ -497,10 +523,9 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
         chapter_ids: Vec<i64>,
     ) -> AppResult<()> {
         match kind {
-            "novel" => validate_novel_id(novel_id)?,
-            "comic" => validate_comic_id(novel_id)?,
+            "novel" | "comic" => validate_work_id(kind, novel_id)?,
             "audio" => {
-                validate_novel_id(novel_id)?;
+                validate_work_id(kind, novel_id)?;
                 if let Some(album_id) = media_id {
                     validate_album_id(album_id)?;
                 }
@@ -524,4 +549,19 @@ impl<'a, R: RemoteGateway, S: LibraryStore, C: CatalogCacheStore> CatalogService
             .order_chapters(kind, novel_id, media_id, title_hint.as_deref(), &unique_ids)
             .await
     }
+}
+
+/// 按作品类型校验主编号：漫画校验漫画编号，小说与有声校验小说编号。
+fn validate_work_id(kind: &str, id: i64) -> AppResult<()> {
+    match kind {
+        "comic" => validate_comic_id(id),
+        _ => validate_novel_id(id),
+    }
+}
+
+/// 判断错误是否禁止回退到磁盘目录缓存。
+///
+/// 鉴权失效或账号触发风控时必须把错误直接呈现给调用方，避免旧缓存掩盖账号异常。
+fn should_block_cache_fallback(error: &AppError) -> bool {
+    error.is_unauthenticated() || error.is_risk_control()
 }

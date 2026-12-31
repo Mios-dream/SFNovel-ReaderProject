@@ -1,12 +1,10 @@
 //! Android 外部存储权限与导出落盘。
 
 use super::call_auth;
+use crate::adapters::storage::paths::ANDROID_EXTERNAL_LIBRARY_DIR;
 use crate::domain::error::{AppError, AppResult};
 use serde_json::Value;
 use std::path::Path;
-
-/// 外部书库在共享存储中的位置。
-const EXTERNAL_LIBRARY: &str = "/storage/emulated/0/Download/SF Novel Flow";
 
 /// 请求或确认外部存储访问权限，并在获准后准备书库目录。
 ///
@@ -28,7 +26,7 @@ pub(crate) async fn ensure_external_storage_access(app: &tauri::AppHandle) -> Ap
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if granted {
-        std::fs::create_dir_all(EXTERNAL_LIBRARY)
+        std::fs::create_dir_all(ANDROID_EXTERNAL_LIBRARY_DIR)
             .map_err(|error| AppError::storage(format!("无法创建外部书库目录：{error}")))?;
     }
     Ok(granted)

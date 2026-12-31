@@ -3,24 +3,39 @@
 use crate::domain::error::{AppError, AppResult};
 use serde::{de::DeserializeOwned, Serialize};
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 /// 读取 JSON 文件；文件不存在时返回默认值。
+///
+/// # 参数
+/// - `path`：目标 JSON 文件路径。
+/// - `label`：错误消息中使用的文件说明。
+///
+/// # 错误
+/// 除文件不存在外的 I/O 错误（例如权限不足）或 JSON 格式无效时返回存储类错误。
 pub(crate) fn read_or_default<T>(path: &Path, label: &str) -> AppResult<T>
 where
     T: DeserializeOwned + Default,
 {
-    if !path.exists() {
-        return Ok(T::default());
-    }
-    let contents = fs::read_to_string(path)
-        .map_err(|error| AppError::storage(format!("无法读取{label}：{error}")))?;
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(T::default()),
+        Err(error) => return Err(AppError::storage(format!("无法读取{label}：{error}"))),
+    };
     serde_json::from_str(&contents)
         .map_err(|error| AppError::storage(format!("{label}格式无效：{error}")))
 }
 
 /// 序列化并通过临时文件替换写入 JSON。
+///
+/// # 参数
+/// - `path`：目标 JSON 文件路径。
+/// - `value`：待序列化的数据。
+/// - `label`：错误消息中使用的文件说明。
+///
+/// # 错误
+/// 序列化、临时文件写入或原子替换失败时返回存储类错误。
 pub(crate) fn write_atomically<T>(path: &Path, value: &T, label: &str) -> AppResult<()>
 where
     T: Serialize,
@@ -33,20 +48,46 @@ where
 /// 通过临时文件替换写入二进制内容。
 ///
 /// 先写入并刷盘唯一临时文件，再整体替换目标文件：任何时刻目标文件要么是旧内容，
-/// 要么是新内容，不会出现缺失窗口。
+/// 要么是新内容，不会出现缺失窗口。写入或刷盘失败时会立即清理临时文件。
+///
+/// # 参数
+/// - `target`：最终写入的目标文件路径。
+/// - `payload`：完整的二进制载荷。
+/// - `label`：错误消息中使用的文件说明。
+///
+/// # 错误
+/// 父目录创建、临时文件写入、刷盘或原子替换失败时返回存储类错误。
 pub(crate) fn replace_file(target: &Path, payload: &[u8], label: &str) -> AppResult<()> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| AppError::storage(format!("{label}目录无效")))?;
-    fs::create_dir_all(parent)
-        .map_err(|error| AppError::storage(format!("无法创建{label}目录：{error}")))?;
+    ensure_parent_dir(target, label)?;
     let temporary = temporary_path(target);
     write_and_sync(&temporary, payload, label)?;
     commit(&temporary, target, label)
 }
 
-/// 与目标同目录的唯一临时文件，避免并发写入互相覆盖。
-fn temporary_path(target: &Path) -> PathBuf {
+/// 确保目标文件的父目录存在；相对文件名的空父目录直接跳过。
+///
+/// # 参数
+/// - `target`：目标文件路径。
+/// - `label`：错误消息中使用的文件说明。
+///
+/// # 错误
+/// 目标缺少有效父路径或父目录创建失败时返回存储类错误。
+pub(crate) fn ensure_parent_dir(target: &Path, label: &str) -> AppResult<()> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| AppError::storage(format!("{label}目录无效")))?;
+    if !parent.as_os_str().is_empty() {
+        fs::create_dir_all(parent)
+            .map_err(|error| AppError::storage(format!("无法创建{label}目录：{error}")))?;
+    }
+    Ok(())
+}
+
+/// 生成与目标同目录的唯一临时文件路径，避免并发写入互相覆盖。
+///
+/// # 参数
+/// - `target`：最终替换的目标文件路径。
+pub(crate) fn temporary_path(target: &Path) -> PathBuf {
     let name = target
         .file_name()
         .and_then(|value| value.to_str())
@@ -54,18 +95,35 @@ fn temporary_path(target: &Path) -> PathBuf {
     target.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()))
 }
 
-/// 写入内容并确保落盘，避免重命名后内容仍在页缓存。
+/// 写入内容并确保落盘，避免重命名后内容仍在页缓存；任一步骤失败均删除临时文件。
+///
+/// # 参数
+/// - `path`：临时文件路径。
+/// - `payload`：写入内容。
+/// - `label`：错误消息中使用的文件说明。
 fn write_and_sync(path: &Path, payload: &[u8], label: &str) -> AppResult<()> {
-    let mut file = fs::File::create(path)
-        .map_err(|error| AppError::storage(format!("无法写入{label}：{error}")))?;
-    file.write_all(payload)
-        .map_err(|error| AppError::storage(format!("无法写入{label}：{error}")))?;
-    file.sync_all()
-        .map_err(|error| AppError::storage(format!("无法刷新{label}：{error}")))
+    let result = (|| -> AppResult<()> {
+        let mut file = fs::File::create(path)
+            .map_err(|error| AppError::storage(format!("无法写入{label}：{error}")))?;
+        file.write_all(payload)
+            .map_err(|error| AppError::storage(format!("无法写入{label}：{error}")))?;
+        file.sync_all()
+            .map_err(|error| AppError::storage(format!("无法刷新{label}：{error}")))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
 }
 
+/// 将已写完的同目录临时文件原子替换为目标文件；失败时自动删除临时文件。
+///
+/// # 参数
+/// - `temporary`：已完成写入并关闭句柄的临时文件。
+/// - `target`：目标文件路径。
+/// - `label`：错误消息中使用的文件说明。
 #[cfg(windows)]
-fn commit(temporary: &Path, target: &Path, label: &str) -> AppResult<()> {
+pub(crate) fn commit(temporary: &Path, target: &Path, label: &str) -> AppResult<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
@@ -87,12 +145,24 @@ fn commit(temporary: &Path, target: &Path, label: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// 将已写完的同目录临时文件原子重命名为目标文件，并在 Unix 上尽力同步父目录。
+///
+/// # 参数
+/// - `temporary`：已完成写入并关闭句柄的临时文件。
+/// - `target`：目标文件路径。
+/// - `label`：错误消息中使用的文件说明。
 #[cfg(not(windows))]
-fn commit(temporary: &Path, target: &Path, label: &str) -> AppResult<()> {
+pub(crate) fn commit(temporary: &Path, target: &Path, label: &str) -> AppResult<()> {
     fs::rename(temporary, target).map_err(|error| {
         let _ = fs::remove_file(temporary);
         AppError::storage(format!("无法完成{label}写入：{error}"))
-    })
+    })?;
+    if let Some(parent) = target.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Ok(directory) = fs::File::open(parent) {
+            let _ = directory.sync_all();
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

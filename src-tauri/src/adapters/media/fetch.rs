@@ -11,30 +11,30 @@ use std::time::Duration;
 pub(super) const IMAGE_ACCEPT: &str = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8";
 
 /// 一次成功读取的远程图片。
-pub(super) struct RemoteImage {
+pub(crate) struct RemoteImage {
     /// 图片内容。
-    pub(super) bytes: Vec<u8>,
+    pub(crate) bytes: Vec<u8>,
     /// 上游声明的 MIME 类型，已转小写；缺失时为空串。
-    pub(super) content_type: String,
+    pub(crate) content_type: String,
 }
 
 /// 拉取一张需要凭据的受保护图片。
 ///
 /// # 参数
 /// - `client`：已认证的 SF 内容源。
-/// - `url`：已校验的上游图片地址。
+/// - `url`：上游图片地址（将在构建请求前校验域名并强制 HTTPS）。
 /// - `referer`：请求图片所需的 Referer。
 /// - `timeout`：可选的单次请求超时；在线浏览不设限，媒体协议转发需要。
 ///
 /// # 错误
-/// 连接失败、请求被拒绝、读取失败或内容为空时返回上游错误。
-pub(super) async fn fetch_remote_image(
+/// 地址校验失败、连接失败、请求被拒绝、读取失败或内容为空时返回错误。
+pub(crate) async fn fetch_remote_image(
     client: &SfSource,
     url: &str,
     referer: &str,
     timeout: Option<Duration>,
 ) -> AppResult<RemoteImage> {
-    let mut request = client.asset_request(url, referer, IMAGE_ACCEPT);
+    let mut request = client.asset_request(url, referer, IMAGE_ACCEPT)?;
     if let Some(timeout) = timeout {
         request = request.timeout(timeout);
     }
@@ -69,7 +69,7 @@ pub(super) async fn fetch_remote_image(
 /// # 参数
 /// - `content_type`：上游响应的 MIME 类型。
 /// - `bytes`：图片内容。
-pub(super) fn image_extension(content_type: &str, bytes: &[u8]) -> &'static str {
+pub(crate) fn image_extension(content_type: &str, bytes: &[u8]) -> &'static str {
     if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         "gif"
     } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {

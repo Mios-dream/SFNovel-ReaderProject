@@ -2,7 +2,7 @@
 
 use crate::application::ports::RemoteGateway;
 use crate::domain::error::{AppError, AppResult};
-use crate::domain::signin::{is_valid_date, SigninDay, SigninOverview};
+use crate::domain::signin::{is_valid_date, SigninOverview};
 #[cfg(not(target_os = "android"))]
 use crate::domain::signin::is_signed_on;
 
@@ -16,17 +16,6 @@ impl<'a, R: RemoteGateway> SigninService<'a, R> {
     /// 创建签到服务。
     pub(crate) fn new(remote: &'a R) -> Self {
         Self { remote }
-    }
-
-    /// 读取指定月份的签到日期。
-    pub(crate) async fn month(&self, year: i64, month: i64) -> AppResult<Vec<SigninDay>> {
-        if !(2000..=2100).contains(&year) {
-            return Err(AppError::invalid_input("签到年份无效"));
-        }
-        if !(1..=12).contains(&month) {
-            return Err(AppError::invalid_input("签到月份必须在 1 到 12 之间"));
-        }
-        self.remote.signin_month(year, month).await
     }
 
     /// 读取签到弹窗的连续天数、本周记录和奖励。

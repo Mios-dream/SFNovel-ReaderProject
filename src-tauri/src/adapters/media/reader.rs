@@ -1,7 +1,6 @@
 //! 在线浏览用例的原生适配器。
 
 use super::inline_image::{split as split_inline_images, InlineSegment};
-use super::protocol::validate_sfacg_asset_url;
 use super::{online_media_url, OnlineMediaResource, OnlineMediaState};
 use crate::adapters::sfacg::source::SfSource;
 use crate::adapters::storage::paths::online_cache_directory;
@@ -13,8 +12,19 @@ use crate::domain::error::{AppError, AppResult};
 use crate::domain::ids::NovelId;
 use async_trait::async_trait;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Manager;
+
+/// 在线浏览缓存（`text`/`comics`/`vip`）的最长保留时间（7 天）。
+const ONLINE_CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// 单个在线缓存子目录最多保留的文件数，超出后按最旧修改时间淘汰。
+const ONLINE_CACHE_MAX_FILES_PER_BUCKET: usize = 500;
+/// 触发在线缓存后台清理的最小间隔（1 小时）。
+const ONLINE_CACHE_PRUNE_INTERVAL_SECS: u64 = 60 * 60;
+/// 上次触发在线缓存后台清理的 Unix 秒级时间戳。
+static LAST_CACHE_PRUNE_SECS: AtomicU64 = AtomicU64::new(0);
 
 /// 使用 SF 内容源和本地缓存读取在线正文、漫画与音频的适配器。
 pub(crate) struct OnlineReaderAdapter {
@@ -52,7 +62,6 @@ impl OnlineReader for OnlineReaderAdapter {
     /// - `comic_id`：漫画编号。
     /// - `chapter_id`：章节编号。
     /// - `chapter_title`：渲染进程展示的章节标题。
-    /// - `_source_path`：保留的来源路径，漫画已改用 App API 读取。
     ///
     /// # 错误
     /// 目录或页面列表无法读取时返回上游错误。
@@ -61,7 +70,6 @@ impl OnlineReader for OnlineReaderAdapter {
         comic_id: i64,
         chapter_id: i64,
         chapter_title: &str,
-        _source_path: Option<&str>,
     ) -> AppResult<OnlineComicChapter> {
         load_comic(&self.app, comic_id, chapter_id, chapter_title).await
     }
@@ -116,6 +124,7 @@ async fn load_text(
     }
     let (volume, chapter) = selected.ok_or_else(|| AppError::not_found("该章节不在当前作品目录中"))?;
     let cache_root = online_cache_directory(app)?;
+    schedule_online_cache_prune(&cache_root);
     let image_directory = cache_root.join("text").join(novel_id.to_string());
     let referer = format!(
         "https://book.sfacg.com/Novel/{novel_id}/{}/{chapter_id}/",
@@ -211,7 +220,9 @@ async fn load_comic(
     chapter_id: i64,
     chapter_title: &str,
 ) -> AppResult<OnlineComicChapter> {
-    let directory = online_cache_directory(app)?
+    let cache_root = online_cache_directory(app)?;
+    schedule_online_cache_prune(&cache_root);
+    let directory = cache_root
         .join("comics")
         .join(comic_id.to_string())
         .join(chapter_id.to_string());
@@ -233,9 +244,8 @@ async fn load_comic(
     let media = app.state::<OnlineMediaState>();
     let mut pages = Vec::with_capacity(image_urls.len());
     for (index, url) in image_urls.iter().enumerate() {
-        let source = validate_sfacg_asset_url(url)?;
         let token = media.register(OnlineMediaResource::ComicPage {
-            source: source.to_string(),
+            source: url.clone(),
             referer: referer.clone(),
             cache_path: directory.join(format!("{:03}.image", index + 1)),
         })?;
@@ -266,10 +276,9 @@ async fn load_audio(
 ) -> AppResult<OnlineAudioTrack> {
     let client = SfSource::connect(app).await?;
     let source = client.audio_source(chapter_id).await?;
-    let source = validate_sfacg_asset_url(&source)?;
     let media = app.state::<OnlineMediaState>();
     let token = media.register(OnlineMediaResource::Audio {
-        source: source.to_string(),
+        source,
         referer: format!("https://m.sfacg.com/a/{chapter_id}/"),
     })?;
     Ok(OnlineAudioTrack {
@@ -299,8 +308,7 @@ async fn cache_remote_image(
     referer: &str,
     target_without_extension: &Path,
 ) -> AppResult<String> {
-    let url = validate_sfacg_asset_url(url)?;
-    let image = super::fetch::fetch_remote_image(client, url.as_str(), referer, None).await?;
+    let image = super::fetch::fetch_remote_image(client, url, referer, None).await?;
     let extension = super::fetch::image_extension(&image.content_type, &image.bytes);
     let target = target_without_extension.with_extension(extension);
     crate::adapters::storage::replace_file(&target, &image.bytes, "在线浏览缓存")?;
@@ -415,4 +423,86 @@ async fn load_vip_text_content(
         )?;
     }
     Ok(recognized.content)
+}
+
+/// 按时间间隔节流，在后台线程清理过期的在线缓存（`text`/`comics`/`vip`）。
+fn schedule_online_cache_prune(cache_root: &Path) {
+    let Ok(duration) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return;
+    };
+    let now_secs = duration.as_secs();
+    let last = LAST_CACHE_PRUNE_SECS.load(Ordering::Relaxed);
+    if now_secs.saturating_sub(last) < ONLINE_CACHE_PRUNE_INTERVAL_SECS {
+        return;
+    }
+    if LAST_CACHE_PRUNE_SECS
+        .compare_exchange(last, now_secs, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let root = cache_root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let now = SystemTime::now();
+        for bucket in ["text", "comics", "vip"] {
+            prune_cache_bucket(&root.join(bucket), now, ONLINE_CACHE_MAX_FILES_PER_BUCKET);
+        }
+    });
+}
+
+/// 清理单个在线缓存子目录中超过 TTL 或超出数量上限的旧文件，并尽力回收空目录。
+fn prune_cache_bucket(bucket: &Path, now: SystemTime, max_files: usize) {
+    if !bucket.is_dir() {
+        return;
+    }
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    collect_cache_entries(bucket, &mut files, &mut dirs);
+
+    let mut remaining = Vec::new();
+    for (path, modified) in files {
+        let expired = now
+            .duration_since(modified)
+            .is_ok_and(|age| age > ONLINE_CACHE_TTL);
+        if expired {
+            let _ = fs::remove_file(&path);
+        } else {
+            remaining.push((path, modified));
+        }
+    }
+    if remaining.len() > max_files {
+        remaining.sort_by_key(|(_, modified)| *modified);
+        let overflow = remaining.len() - max_files;
+        for (path, _) in remaining.into_iter().take(overflow) {
+            let _ = fs::remove_file(path);
+        }
+    }
+    // 逆序删除空子目录，不删 bucket 根本身。
+    for dir in dirs.into_iter().rev() {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+/// 递归收集缓存子目录内的文件及修改时间和嵌套子目录。
+fn collect_cache_entries(
+    directory: &Path,
+    files: &mut Vec<(PathBuf, SystemTime)>,
+    dirs: &mut Vec<PathBuf>,
+) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_dir() {
+            dirs.push(path.clone());
+            collect_cache_entries(&path, files, dirs);
+        } else if metadata.is_file() {
+            let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+            files.push((path, modified));
+        }
+    }
 }

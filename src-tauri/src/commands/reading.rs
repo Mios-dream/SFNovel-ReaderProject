@@ -36,7 +36,6 @@ pub(crate) async fn load_online_text_chapter(
 /// - `comic_id`：漫画编号。
 /// - `chapter_id`：章节编号。
 /// - `chapter_title`：章节标题，最长 300 个字符。
-/// - `source_path`：保留的来源路径。
 ///
 /// # 错误
 /// 编号或标题非法、未登录或页面读取失败时返回错误消息。
@@ -45,11 +44,10 @@ pub(crate) async fn load_online_comic_chapter(
     comic_id: i64,
     chapter_id: i64,
     chapter_title: String,
-    source_path: Option<String>,
 ) -> AppResult<OnlineComicChapter> {
     let reader = OnlineReaderAdapter::new(app);
     ReadingService::new(&reader)
-        .comic(comic_id, chapter_id, chapter_title, source_path)
+        .comic(comic_id, chapter_id, chapter_title)
         .await
 }
 

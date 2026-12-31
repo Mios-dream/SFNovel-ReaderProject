@@ -1,7 +1,9 @@
+//! 网页账户资料、余额与 VIP 体系查询接口。
+
 use super::html::{extract_js_field, strip_html_text};
-use crate::domain::error::{AppError, AppResult};
 use super::WebClient;
 use crate::domain::auth::UserProfile;
+use crate::domain::error::{AppError, AppResult};
 use serde_json::Value;
 
 impl WebClient {
@@ -118,7 +120,7 @@ impl WebClient {
 /// 响应表示未登录或缺少昵称时返回错误。
 fn user_profile_from_login_info(value: &str) -> AppResult<UserProfile> {
     if extract_js_field(value, "login").as_deref() != Some("true") {
-        return Err(AppError::upstream("网页登录会话已失效"));
+        return Err(AppError::unauthenticated("网页登录会话已失效"));
     }
     let nick_name = ["nickname", "nickName"]
         .iter()
@@ -130,7 +132,12 @@ fn user_profile_from_login_info(value: &str) -> AppResult<UserProfile> {
         .unwrap_or_default();
     let account_id = ["accountId", "accountid", "userId", "userid"]
         .iter()
-        .find_map(|field| extract_js_number_field(value, field))
+        .find_map(|field| {
+            extract_js_field(value, field)?
+                .parse::<i64>()
+                .ok()
+                .filter(|number| *number > 0)
+        })
         .unwrap_or(0);
     Ok(UserProfile {
         account_id,
@@ -144,22 +151,6 @@ fn user_profile_from_login_info(value: &str) -> AppResult<UserProfile> {
         vip_level: 0,
         vip_name: String::new(),
     })
-}
-
-/// 从官方登录信息端点的 JavaScript 字面量提取一个整数栏位。
-pub(super) fn extract_js_number_field(value: &str, field: &str) -> Option<i64> {
-    let marker = format!("{field}:");
-    let start = value.find(&marker)? + marker.len();
-    let value = value[start..].trim_start();
-    let value = value
-        .strip_prefix('"')
-        .or_else(|| value.strip_prefix('\''))
-        .unwrap_or(value);
-    let digits = value
-        .chars()
-        .take_while(|character| character.is_ascii_digit())
-        .collect::<String>();
-    digits.parse().ok().filter(|number: &i64| *number > 0)
 }
 
 /// 从网页纯文本中提取指定标签之后的连续数字。

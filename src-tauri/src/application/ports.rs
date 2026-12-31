@@ -1,7 +1,6 @@
 //! 应用层依赖的端口。实现位于适配器层。
 
-use crate::domain::auth::AuthSession;
-use crate::domain::auth::UserProfile;
+use crate::domain::auth::{AuthSession, AuthSync, UserProfile};
 use crate::domain::catalog::{
     AudioChapter, BookCommentPage, BookCommentReplyPage, ChapterVolume, ComicChapter, DiscoverFeed,
     NovelDetail, PublicShelf, SearchNovel,
@@ -16,7 +15,7 @@ use crate::domain::library::{
     BookDetail, ExportFile, LibraryComicChapter, LibraryEntry, StoredChapter,
 };
 use crate::domain::settings::{AppSettings, ContentDictionaryResult};
-use crate::domain::signin::{SigninContinueDays, SigninDay, SigninReward, SigninWeekItem};
+use crate::domain::signin::{SigninContinueDays, SigninReward, SigninWeekItem};
 use crate::domain::ticket::TicketLog;
 use async_trait::async_trait;
 use std::collections::{HashMap, HashSet};
@@ -95,22 +94,18 @@ pub(crate) trait RemoteGateway: Send + Sync {
     ) -> AppResult<()>;
     /// 读取当前账号资料。
     async fn account_profile(&self) -> AppResult<UserProfile>;
-    /// 读取指定月份的签到日期。
-    async fn signin_month(&self, year: i64, month: i64) -> AppResult<Vec<SigninDay>>;
     /// 读取连续签到摘要。
     async fn signin_continue_days(&self) -> AppResult<SigninContinueDays>;
     /// 读取本周签到记录。
     async fn signin_week(&self) -> AppResult<Vec<SigninWeekItem>>;
     /// 读取签到奖励记录。
     async fn signin_rewards(&self) -> AppResult<Vec<SigninReward>>;
-    /// 读取指定页的月票投递记录。
-    async fn ticket_logs(&self, page: i64, size: i64) -> AppResult<Vec<TicketLog>>;
+    /// 读取指定页的月票投递记录，并返回上游原始分页是否仍有下一页。
+    async fn ticket_logs(&self, page: i64, size: i64) -> AppResult<(Vec<TicketLog>, bool)>;
     /// 提交指定日期的签到。
     async fn submit_signin(&self, date: &str) -> AppResult<()>;
     /// 领取指定配置的签到奖励。
     async fn claim_signin_reward(&self, config_id: i64) -> AppResult<()>;
-    /// 通过上游请求验证当前账号会话。
-    async fn verify_account(&self) -> AppResult<()>;
     /// 使用账号密码换取 App Cookie。
     async fn login_app(&self, username: &str, password: &str) -> AppResult<String>;
     /// 使用指定 App 会话注册当前设备。
@@ -129,8 +124,8 @@ pub(crate) trait RemoteGateway: Send + Sync {
 /// 会话同步与平台持久化端口。
 #[async_trait]
 pub(crate) trait AuthGateway: Send + Sync {
-    /// 从平台持久化层同步会话。
-    async fn synchronize(&self) -> AppResult<Option<AuthSession>>;
+    /// 从平台持久化层同步会话；桌面端返回 [`AuthSync::Unsupported`]。
+    async fn synchronize(&self) -> AppResult<AuthSync>;
     /// 持久化 App Cookie 和账号名称。
     async fn persist_app_session(&self, cookie: &str, user_name: &str) -> AppResult<()>;
     /// 持久化 Web Cookie。
@@ -181,7 +176,6 @@ pub(crate) trait CatalogCacheStore: Send + Sync {
 }
 
 /// 用户设置与正文恢复字典端口。
-#[async_trait]
 pub(crate) trait SettingsStore: Send + Sync {
     /// 读取应用设置。
     fn load_settings(&self) -> AppResult<AppSettings>;
@@ -244,7 +238,6 @@ pub(crate) trait OnlineReader: Send + Sync {
         comic_id: i64,
         chapter_id: i64,
         chapter_title: &str,
-        source_path: Option<&str>,
     ) -> AppResult<OnlineComicChapter>;
     /// 读取在线音频流地址。
     async fn load_audio(

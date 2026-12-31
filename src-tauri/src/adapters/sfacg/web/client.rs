@@ -35,11 +35,11 @@ impl WebClient {
     /// 要求当前客户端持有网页会话。
     ///
     /// # 错误
-    /// 缺少 `session_PC` 时返回提示用户重新登录的错误。
+    /// 缺少 `session_PC` 时返回未认证错误，提示用户重新完成官方网页登录。
     pub(crate) fn require_session(&self) -> AppResult<()> {
         self.has_session()
             .then_some(())
-            .ok_or_else(|| AppError::upstream("请先使用官方网页登录 Web 服务"))
+            .ok_or_else(|| AppError::unauthenticated("请先使用官方网页登录 Web 服务"))
     }
 
     /// 创建网页页面请求，并附加 HTML 接受头、可选 Referer 和网页 Cookie。
@@ -89,6 +89,9 @@ impl WebClient {
 
     /// 创建静态图片或媒体请求。
     ///
+    /// 先校验公网地址并统一升级为 HTTPS，仅当目标属于 `*.sfacg.com` 时注入网页 Cookie，
+    /// 防止向第三方 CDN 泄露会话凭证。
+    ///
     /// # 参数
     /// - `url`：资源地址。
     /// - `referer`：上游要求的来源页地址。
@@ -96,18 +99,28 @@ impl WebClient {
     ///
     /// # 返回
     /// 返回尚未发送的请求构造器。
+    ///
+    /// # 错误
+    /// 资源地址无效或协议不合法时返回错误。
     pub(crate) fn asset_request(
         &self,
-        url: impl reqwest::IntoUrl,
+        url: &str,
         referer: &str,
         accept: &str,
-    ) -> reqwest::RequestBuilder {
-        self.with_web_cookie(
-            self.client
-                .get(url)
-                .header(reqwest::header::ACCEPT, accept)
-                .header(reqwest::header::REFERER, referer),
-        )
+    ) -> AppResult<reqwest::RequestBuilder> {
+        let url = http::validate_asset_url(url)?;
+        let parsed = reqwest::Url::parse(&url)
+            .map_err(|_| AppError::upstream("媒体资源地址无效"))?;
+        let request = http::asset_client()
+            .get(parsed.clone())
+            .header(reqwest::header::USER_AGENT, super::super::device::SF_WEB_USER_AGENT)
+            .header(reqwest::header::ACCEPT, accept)
+            .header(reqwest::header::REFERER, referer);
+        Ok(if http::is_sfacg_host(parsed.host_str()) {
+            self.with_web_cookie(request)
+        } else {
+            request
+        })
     }
 
     /// 在请求存在网页 Cookie 时注入 `Cookie` 头。

@@ -1,11 +1,18 @@
+"""桌面端离线章节图片 OCR worker。
+
+负责读取本地图片（静态图或 GIF），执行背景水印清理、固定行切分与拼音遮盖，
+并通过外置 PP-OCRv6 ONNX 识别模型返回正文文本；支持一次性 CLI 模式与 `--server` 常驻 JSON 行协议模式。
+"""
+
 import argparse
 import contextlib
 import gc
 import json
+import os
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import BinaryIO, Callable
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageSequence
@@ -33,38 +40,33 @@ ENGINE_IDLE_SECONDS = 3 * 60
 
 
 def flatten_frame(frame: Image.Image) -> Image.Image:
-    """
-    将 GIF 帧转换为不含透明通道的 RGB 图像，便于后续灰度化和 OCR。
-    """
-    # GIF 帧可能带有透明通道；先统一转换为 RGBA，才能正确取得透明蒙版。
-    rgba = frame.convert("RGBA")
-    # 小说正文背景按白色处理，避免透明像素在灰度化后被误判为笔画。
-    output = Image.new("RGB", rgba.size, "white")
-    # 仅将源图的非透明像素贴到白底，得到可直接 OCR 的不透明 RGB 图像。
-    output.paste(rgba, mask=rgba.getchannel("A"))
+    """将输入帧合成到纯白底色上，返回无透明通道的 RGB 图像。
 
+    参数:
+        frame: Pillow 图像帧（可能带透明通道或调色板）。
+
+    返回:
+        不透明 RGB 图像。
+    """
+    rgba = frame.convert("RGBA")
+    output = Image.new("RGB", rgba.size, "white")
+    output.paste(rgba, mask=rgba.getchannel("A"))
     return output
 
 
 def denoise_frame(image: Image.Image) -> Image.Image:
     """生成仅用于水印定位的轻度模糊副本。"""
-    # 半径 0.6 的高斯模糊只平滑孤立杂色和水印颜色波动，不直接参与 OCR。
-    # 不在这里锐化：锐化会重新增强水印轮廓和噪声，令水印掩码边缘更明显。
     return image.filter(ImageFilter.GaussianBlur(radius=0.6))
 
 
 def watermark_mask(image: Image.Image) -> np.ndarray:
     """从去噪副本中检测接近 #FFD5CC 的背景水印位置。"""
-    # 转为 32 位整数，避免 uint8 相减或 int16 平方时发生溢出，导致颜色距离计算错误。
     rgb = np.asarray(image.convert("RGB"), dtype=np.int32)
-    # 使用平方距离避免逐像素开方；与欧氏距离阈值的比较结果完全等价。
     color_distance_squared = ((rgb - WATERMARK_RGB) ** 2).sum(axis=2)
-    # 额外限制亮度与颜色方向：只处理浅色玫瑰红，避免误伤深色正文或其他插图颜色。
     light = rgb.mean(axis=2) >= WATERMARK_MIN_BRIGHTNESS
     pink = (rgb[:, :, 0] >= rgb[:, :, 1] + 8) & (rgb[:, :, 1] >= rgb[:, :, 2] + 2)
     mask = (color_distance_squared <= WATERMARK_COLOR_TOLERANCE**2) & light & pink
     if WATERMARK_MASK_EXPANSION:
-        # 仅扩张一圈像素，补上水印抗锯齿外缘；后续 apply_watermark_mask() 仍会保护深色文字。
         mask_image = Image.fromarray((mask * 255).astype(np.uint8), mode="L")
         mask = (
             np.asarray(
@@ -78,17 +80,13 @@ def watermark_mask(image: Image.Image) -> np.ndarray:
 
 
 def apply_watermark_mask(image: Image.Image, mask: np.ndarray) -> Image.Image:
-    """将降噪副本检测到的水印位置覆盖到未去噪的原图。"""
-    # 原图始终保留给 OCR，以避免中值滤波改变汉字边缘和细小笔画。
+    """将去噪副本检测到的水印位置覆盖到未去噪原图上，并保护与深色笔画重叠处。"""
     rgb = np.asarray(image.convert("RGB"), dtype=np.uint8).copy()
     if mask.shape != rgb.shape[:2]:
         raise ValueError("水印掩码尺寸与原图不一致")
-    # 页面底色已在 flatten_frame() 中统一为白色；亮色水印区域填白即可恢复背景。
     brightness = rgb.mean(axis=2)
     light_watermark = mask & (brightness >= 185)
     rgb[light_watermark] = 255
-    # 水印与深色文字重叠时不能填白，否则会把文字笔画一起抹掉。
-    # 将这些命中像素转为等值灰度，去掉玫瑰红色偏移，同时保留其深色笔画强度。
     dark_overlap = mask & ~light_watermark
     if dark_overlap.any():
         gray = (
@@ -101,29 +99,25 @@ def apply_watermark_mask(image: Image.Image, mask: np.ndarray) -> Image.Image:
 
 
 def frames_from_file(path: Path) -> list[Image.Image]:
-    """
-    将输入图片按帧读取为 Pillow 图像列表，便于逐帧预处理、分条和识别。
-    """
-
-    # Pillow 根据文件内容识别 PNG、GIF 等格式，并在退出上下文时关闭文件句柄。
+    """按帧读取图片文件并统一平铺为白底 RGB 图像列表。"""
     with Image.open(path) as source:
-        # 静态图片只有一帧，GIF 则按原始顺序返回所有帧；copy() 保证关闭文件后数据仍有效。
         return [flatten_frame(frame.copy()) for frame in ImageSequence.Iterator(source)]
 
 
 def has_recognizable_content(image: Image.Image) -> bool:
-    """判断图像是否包含足以交给 OCR 的非白色像素。"""
-    # 使用与裁白边相同的 250 阈值，将纯白和压缩产生的极浅背景视为无内容。
+    """判断图像是否包含灰度值低于 250 的可识别前景像素。"""
     gray = np.asarray(image.convert("L"))
     return bool((gray < 250).any())
 
 
 class RecognitionEngine:
-    """仅使用外置 PP-OCRv6 识别模型的 RapidOCR 执行器。"""
+    """仅使用外置 PP-OCRv6 识别模型的离线 RapidOCR 执行器。"""
 
     def __init__(self, model_path: Path):
         if not model_path.is_file():
-            raise RuntimeError("OCR 识别模型不存在；请按 README.md 中的说明下载 PP-OCRv6_rec_small.onnx")
+            raise RuntimeError(
+                "OCR 识别模型不存在；请按 README.md 中的说明下载 PP-OCRv6_rec_small.onnx"
+            )
         config_path = Path(rapidocr.__file__).with_name("config.yaml")
         config = ParseParams.load(config_path)
         # 正文图片已按固定高度分成正向单行，不加载检测或方向分类模型。
@@ -134,7 +128,7 @@ class RecognitionEngine:
         self.engine = TextRecognizer(config.Rec)
 
     def close(self) -> None:
-        """释放底层 ONNX session；没有 close 方法的版本交给垃圾回收处理。"""
+        """释放底层 ONNX session；无显式 close 接口时断开引用交由垃圾回收释放。"""
         engine = self.engine
         self.engine = None
         close = getattr(engine, "close", None)
@@ -142,6 +136,7 @@ class RecognitionEngine:
             close()
 
     def recognize(self, image: np.ndarray) -> str:
+        """对单行 RGB 图像数组执行文字识别并返回原始结果文本。"""
         if self.engine is None:
             raise RuntimeError("OCR 识别引擎已释放")
         result = self.engine(TextRecInput(img=image, return_word_box=False))
@@ -149,12 +144,12 @@ class RecognitionEngine:
 
 
 def create_engine(model_path: Path) -> RecognitionEngine:
-    """创建单模型识别引擎，不初始化检测或方向分类器。"""
+    """创建单模型离线识别引擎，不初始化检测或方向分类器。"""
     return RecognitionEngine(model_path)
 
 
 class EngineCache:
-    """常驻 worker 内的单例引擎，按需加载并在空闲后释放。"""
+    """常驻 worker 内的单例识别引擎，按需惰性加载并在连续空闲后自动释放。"""
 
     def __init__(self, model_path: Path):
         self.model_path = model_path
@@ -180,7 +175,6 @@ class EngineCache:
         except Exception as error:
             print(f"OCR 引擎释放失败：{error}", file=sys.stderr)
         finally:
-            # ONNX Runtime 可能持有较大的 native buffer，及时断开 Python 引用并回收。
             del engine
             gc.collect()
 
@@ -199,7 +193,7 @@ class EngineCache:
         timer.start()
 
     def recognize(self, path: Path, segments_dir: Path | None) -> str:
-        # 同一进程内串行使用一个 session，既保证单例，也避免 ONNX session 跨线程共享。
+        """在互斥锁保护下串行复用单例引擎识别单张章节图片。"""
         with self._lock:
             self._generation += 1
             if self._unload_timer is not None:
@@ -209,7 +203,6 @@ class EngineCache:
                 return recognize(
                     path,
                     self.model_path,
-                    1,
                     segments_dir,
                     engine_factory=self._get_engine_locked,
                 )
@@ -223,6 +216,7 @@ class EngineCache:
         return self._engine
 
     def close(self) -> None:
+        """取消空闲定时器并立即释放已缓存的识别引擎。"""
         with self._lock:
             self._generation += 1
             if self._unload_timer is not None:
@@ -231,11 +225,12 @@ class EngineCache:
             self._unload_engine_locked()
 
 
-def recognition_only(engine, line: Image.Image) -> str:
+def recognition_only(engine: RecognitionEngine, line: Image.Image) -> str:
+    """对单行图像执行 OCR 识别，返回去除首尾空白后的识别文本。
+
+    与 Android 端保持一致，保留数字、英文、标点等有效非汉字行，不再按汉字范围丢弃。
     """
-    仅对单行图像执行 OCR 识别，返回汉字文本。"""
-    value = engine.recognize(np.asarray(line.convert("RGB"))).strip()
-    return value if any("\u4e00" <= char <= "\u9fff" for char in value) else ""
+    return engine.recognize(np.asarray(line.convert("RGB"))).strip()
 
 
 def save_segment_preview(
@@ -244,12 +239,10 @@ def save_segment_preview(
     frame_index: int,
     suffix: str,
 ) -> None:
-    # 未要求诊断输出时不创建中间文件，正常下载路径仅返回最终文本。
+    """按需将中间处理图像写入诊断目录；未指定目录时直接跳过。"""
     if segments_dir is None:
         return
-    # 按需创建调用方传入的章节诊断目录。
     segments_dir.mkdir(parents=True, exist_ok=True)
-    # 文件名包含帧序号与处理阶段，方便按 cropped、stripped、line 的顺序检查。
     image.save(segments_dir / f"frame-{frame_index:04d}-{suffix}.png")
 
 
@@ -258,12 +251,10 @@ def prepare_frame(
     segments_dir: Path | None,
     frame_index: int,
 ) -> Image.Image | None:
-    """完成单帧去噪、水印清理和纯白检查。"""
-    # 去噪副本只用于定位水印，OCR 始终使用保留原始文字细节的 frame。
+    """完成单帧去噪、水印清理和纯白检查；清理后全白时返回 `None`。"""
     denoised = denoise_frame(frame)
     save_segment_preview(denoised, segments_dir, frame_index, "denoised")
     mask = watermark_mask(denoised)
-    # 白色为掩码命中位置，黑色为保留位置，便于检查水印边缘是否覆盖正文。
     save_segment_preview(
         Image.fromarray(np.where(mask, 255, 0).astype(np.uint8)),
         segments_dir,
@@ -272,19 +263,16 @@ def prepare_frame(
     )
     cleaned = apply_watermark_mask(frame, mask)
     save_segment_preview(cleaned, segments_dir, frame_index, "watermark-removed")
-    # 水印清除后仍是纯白的帧不进入灰度化、分隔和 OCR。
     return cleaned if has_recognizable_content(cleaned) else None
 
 
 def grayscale_frame(image: Image.Image) -> np.ndarray:
     """将已清除水印的原图转换为灰度数组。"""
-    # 延迟到水印处理之后灰度化，避免丢失用于识别 #FFD5CC 的颜色信息。
     return np.asarray(image.convert("L"))
 
 
 def split_fixed_height(gray: np.ndarray) -> list[tuple[int, int]]:
-    """按代码内固定参数生成不包含间隔区的条带边界。"""
-    # 这些值对应 test.py：顶部忽略 5 像素，每条 38 像素，条带间隔和底部忽略为 0。
+    """按固定顶部留白与固定行高生成条带纵向边界列表。"""
     if FIXED_BLOCK_HEIGHT < 1 or FIXED_GAP < 0 or FIXED_TOP_PAD < 0:
         raise ValueError("固定高度分行参数无效")
     if FIXED_TOP_PAD + FIXED_BOTTOM_PAD >= gray.shape[0]:
@@ -293,7 +281,6 @@ def split_fixed_height(gray: np.ndarray) -> list[tuple[int, int]]:
     start = FIXED_TOP_PAD
     content_end = gray.shape[0] - FIXED_BOTTOM_PAD
     while start < content_end:
-        # 最后一条允许不足固定高度，保留图片底部剩余内容。
         end = min(start + FIXED_BLOCK_HEIGHT, content_end)
         bounds.append((start, end))
         start = end + FIXED_GAP
@@ -304,11 +291,9 @@ def cover_pinyin(
     gray: np.ndarray, bounds: list[tuple[int, int]], ratio: float
 ) -> np.ndarray:
     """用白色矩形覆盖每个固定条带顶部的拼音区域。"""
-    # 在副本上修改，保持原始灰度数组不变，并维持每个条带的固定高度。
     result = gray.copy()
     for start, end in bounds:
         cover_end = start + round((end - start) * ratio)
-        # 只覆盖条带顶部，绝不通过裁剪改变正文的纵向坐标。
         result[start:cover_end, :] = 255
     return result
 
@@ -317,8 +302,7 @@ def extract_fixed_height_lines(
     gray: np.ndarray,
     bounds: list[tuple[int, int]],
 ) -> list[Image.Image]:
-    """按边界提取完整宽度的固定高度条带。"""
-    # 固定高度方案保留整幅图片宽度，不执行投影分行或左右白边裁剪。
+    """按边界提取完整宽度的固定高度条带图像列表。"""
     return [Image.fromarray(gray[start:end, :]) for start, end in bounds]
 
 
@@ -328,14 +312,13 @@ def process_frame(
     frame_index: int,
     pinyin_top_crop_ratio: float,
 ) -> list[Image.Image]:
-    """执行单帧完整预处理并返回非纯白 OCR 条带。"""
+    """执行单帧完整预处理并返回非纯白 OCR 条带列表。"""
     prepared = prepare_frame(frame, segments_dir, frame_index)
     if prepared is None:
         return []
     gray = grayscale_frame(prepared)
     bounds = split_fixed_height(gray)
     covered = cover_pinyin(gray, bounds, pinyin_top_crop_ratio)
-    # 保存整张覆盖结果，方便检查固定条带顶部是否覆盖过多或过少。
     save_segment_preview(
         Image.fromarray(covered), segments_dir, frame_index, "pinyin-covered"
     )
@@ -349,58 +332,43 @@ def process_frame(
 def recognize(
     path: Path,
     model_path: Path,
-    workers: int,
     segments_dir: Path | None,
     engine: RecognitionEngine | None = None,
-    engine_factory=None,
+    engine_factory: Callable[[], RecognitionEngine] | None = None,
 ) -> str:
+    """对本地图片执行完整预处理与离线 OCR 识别。"""
     line_images: list[Image.Image] = []
-    # 静态图片仅产生一个帧，GIF 依原始帧顺序分别预处理并保持输出顺序。
     for frame_index, frame in enumerate(frames_from_file(path), start=1):
         line_images.extend(
             process_frame(frame, segments_dir, frame_index, PINYIN_TOP_CROP_RATIO)
         )
-    # 没有有效条带时不加载 OCR 模型，直接返回空文本。
     if not line_images:
         return ""
-    # 单线程模式只加载一个引擎，避免重复初始化 ONNX 模型。
-    active_engine = (
-        engine
-        if engine is not None
-        else engine_factory()
-        if engine_factory is not None
-        else create_engine(model_path)
-    )
-    # ONNX Runtime 会话默认复用；显式并发时每项独占一个会话，避免跨线程共享状态。
-    if workers <= 1:
-        # 过滤空结果后逐行拼接，保留 line_images 中的原始阅读顺序。
+
+    owned_engine: RecognitionEngine | None = None
+    if engine is not None:
+        active_engine = engine
+    elif engine_factory is not None:
+        active_engine = engine_factory()
+    else:
+        owned_engine = create_engine(model_path)
+        active_engine = owned_engine
+    try:
         return "\n".join(
             filter(None, (recognition_only(active_engine, line) for line in line_images))
         )
-
-    def one(index: int, image: Image.Image) -> tuple[int, str]:
-        # 返回原始索引，因为并发任务完成顺序不等于图片中的行序。
-        return index, recognition_only(create_engine(model_path), image)
-
-    results: dict[int, str] = {}
-    # main() 已将 workers 限制为 1 至 4，避免并发加载过多 ONNX Runtime 模型。
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        # 为每个行图分配稳定序号，稍后按该序号恢复正常阅读顺序。
-        futures = [
-            pool.submit(one, index, line) for index, line in enumerate(line_images)
-        ]
-        for future in as_completed(futures):
-            # result() 会重新抛出子线程异常，使 worker 正确写 stderr 并返回失败退出码。
-            index, text = future.result()
-            if text:
-                # 仅保留非空识别结果，但不丢失其源图位置。
-                results[index] = text
-    # 将乱序完成的结果按原始行序排序，每个图片行输出为一行文本。
-    return "\n".join(results[index] for index in sorted(results))
+    finally:
+        if owned_engine is not None:
+            owned_engine.close()
 
 
-def serve(model_path: Path, protocol_stdout) -> None:
-    """处理 Rust 发来的请求；每行一个 JSON 请求和响应。"""
+def serve(model_path: Path, protocol_stdout: BinaryIO) -> None:
+    """运行常驻 JSON 行协议循环，逐行读取 stdin 请求并向独立协议通道写入响应。
+
+    参数:
+        model_path: ONNX 识别模型路径。
+        protocol_stdout: 与 OS fd 1 隔离的独立二进制协议输出流。
+    """
     cache = EngineCache(model_path)
     try:
         for raw_line in sys.stdin.buffer:
@@ -428,55 +396,58 @@ def serve(model_path: Path, protocol_stdout) -> None:
 
 
 def main() -> int:
-    # 参数由 Rust OCR 调用层传入；worker 只处理已落地的本地图片，不访问网络或账号数据。
+    """解析命令行参数、隔离 OS 级 stdout 文件描述符并执行识别或常驻协议服务。"""
     parser = argparse.ArgumentParser()
-    # 使用 Path 类型，令后续文件校验和 Pillow 打开都操作同一个路径对象。
     parser.add_argument("--input", type=Path)
     parser.add_argument("--model-path", required=True, type=Path)
-    # 可选中间图输出目录，供人工核查水印掩码、拼音覆盖和固定高度条带。
     parser.add_argument("--segments-dir", type=Path)
-    # workers 只影响逐行 OCR 的并发度；图像帧的预处理始终按顺序执行。
-    parser.add_argument("--workers", default=1, type=int)
     parser.add_argument(
         "--server",
         action="store_true",
         help="以常驻 JSON 协议进程运行，复用 OCR 引擎",
     )
     args = parser.parse_args()
-    # 先验证模型存在；常驻模式的输入图片由每条 JSON 请求分别验证。
     if not args.model_path.is_file():
-        raise RuntimeError("OCR 识别模型不存在；请按 README.md 中的说明下载 PP-OCRv6_rec_small.onnx")
+        raise RuntimeError(
+            "OCR 识别模型不存在；请按 README.md 中的说明下载 PP-OCRv6_rec_small.onnx"
+        )
     if not args.server:
         if args.input is None or not args.input.is_file():
             raise RuntimeError("OCR 输入图片不存在")
-    # 预先保存 stdout 的二进制协议流。redirect_stdout 会替换 sys.stdout；若之后通过
-    # sys.stdout.buffer 输出结果，成功文本会误写到 stderr，Rust 将只能收到空输出。
-    protocol_stdout = sys.stdout.buffer
-    # stdout 是 Rust 约定的唯一成功结果通道，运行时日志全部送入 stderr。
-    with contextlib.redirect_stdout(sys.stderr):
-        if args.server:
-            serve(args.model_path, protocol_stdout)
-            return 0
-        # 将用户给出的并发数夹在 1 到 4 内，防止零/负值及过多模型实例占用内存。
-        text = recognize(
-            args.input,
-            args.model_path,
-            max(1, min(args.workers, 4)),
-            args.segments_dir,
-        )
-    # 协议只允许 stdout 输出 UTF-8 正文，不混入诊断信息、JSON 或额外包装。
-    protocol_stdout.write(text.encode("utf-8"))
-    # 显式刷新，保证 Rust 在子进程退出前读取完整 OCR 结果。
-    protocol_stdout.flush()
-    return 0
+
+    # 在操作系统文件描述符层隔离协议输出通道：先复制 fd 1 供协议写入，
+    # 再将 fd 1 重定向到 fd 2（stderr），防止 ONNX Runtime / OpenCV 等原生 C/C++ 输出污染协议流。
+    sys.stdout.flush()
+    sys.stderr.flush()
+    protocol_fd = os.dup(1)
+    try:
+        os.dup2(2, 1)
+        protocol_stdout = os.fdopen(protocol_fd, "wb")
+    except Exception:
+        os.close(protocol_fd)
+        raise
+
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            if args.server:
+                serve(args.model_path, protocol_stdout)
+                return 0
+            text = recognize(
+                args.input,
+                args.model_path,
+                args.segments_dir,
+            )
+        protocol_stdout.write(text.encode("utf-8"))
+        protocol_stdout.flush()
+        return 0
+    finally:
+        protocol_stdout.close()
 
 
 if __name__ == "__main__":
     try:
-        # 退出码 0 表示 worker 成功完成；调用端据此区分正常空输出和执行异常。
         raise SystemExit(main())
     except Exception as error:
-        # 未处理异常只写 stderr，保留异常类型和消息供 Rust 提取可诊断的失败原因。
         detail = str(error).strip() or "未提供详细信息"
         print(f"{type(error).__name__}: {detail}", file=sys.stderr)
         raise SystemExit(1)

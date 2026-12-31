@@ -1,8 +1,10 @@
+//! App 登录、账户资料查询与设备登记流程。
+
 use super::error::AppApiError;
-use crate::domain::error::AppError;
-use crate::adapters::sfacg::cookie::filter_cookie_header;
+use crate::adapters::sfacg::cookie::{filter_cookie_header, has_cookie_name};
 use crate::adapters::sfacg::device::{DeviceProfile, SF_APP_VERSION, SF_PACKAGE};
 use crate::domain::auth::UserProfile;
+use crate::domain::error::AppError;
 use serde_json::Value;
 
 /// 登录后读取账号资料时请求的扩展字段。
@@ -92,13 +94,15 @@ impl super::AppClient {
 
     /// 冷启动设备登记、读取渠道、完整登记并激活。
     ///
-    /// `initChannel` 尚未取得时，登记请求的 User-Agent 最后一段使用厂商名。
+    /// 首步冷启动登记使用本地克隆的空渠道设备画像发送，避免在登录尚未成功前清空
+    /// 全局持久化 `init_channel`。
     async fn startup_device_flow(&self) -> Result<(), AppApiError> {
-        self.update_device(|device| device.init_channel.clear())?;
-        let startup_device = self.device_snapshot()?;
-        self.post_public_data(
+        let mut startup_device = self.device_snapshot()?;
+        startup_device.init_channel.clear();
+        self.post_public_data_with_device(
             "/user/androiddeviceinfos",
             &startup_device_body(&startup_device),
+            &startup_device,
         )
         .await?;
         self.refresh_device_info().await?;
@@ -113,7 +117,7 @@ impl super::AppClient {
         Ok(())
     }
 
-    /// 读取服务端登记的 OAID 和 `initChannel`。
+    /// 绕过进程内缓存读取服务端登记的 OAID 和 `initChannel`，并更新设备状态。
     async fn refresh_device_info(&self) -> Result<(), AppApiError> {
         let device = self.device_snapshot()?;
         let query = [
@@ -121,7 +125,7 @@ impl super::AppClient {
             ("package", SF_PACKAGE.to_string()),
         ];
         let data = self
-            .get_public_data("/user/androiddeviceinfos", &query)
+            .get_public_data_uncached("/user/androiddeviceinfos", &query)
             .await?;
         let oa_id = data
             .get("oaID")
@@ -180,12 +184,13 @@ impl super::AppClient {
         Ok(())
     }
 
-    /// 通过 App 端点登录，并仅返回 App Cookie。
+    /// 通过 App 端点登录，并仅返回包含有效 `session_APP` 的 App Cookie。
     ///
-    /// 登录前按官方 App 顺序完成设备登记、渠道读取、完整登记和激活。
+    /// 登录前按官方 App 顺序完成设备登记、渠道读取、完整登记和激活；上游拒绝时
+    /// 保留结构化 `AppApiError`（含 `RiskControl` 等分类），不再降级包装为本地错误。
     ///
     /// # 错误
-    /// 登录失败、上游未返回 App 会话或响应无效时返回错误。
+    /// 登录失败、触发风控、上游未返回 `session_APP` 会话或响应无效时返回错误。
     pub(crate) async fn login_with_password(
         &self,
         username: &str,
@@ -213,11 +218,7 @@ impl super::AppClient {
             .join("; ");
         let cookie = filter_cookie_header(&set_cookies, &[".SFCommunity", "session_APP"]);
         let body = response.json::<Value>().await.unwrap_or(Value::Null);
-        let api_http_code = body
-            .get("status")
-            .and_then(|value| value.get("httpCode"))
-            .and_then(Value::as_i64);
-        if !status.is_success() || api_http_code != Some(200) {
+        if !Self::is_successful_response(status.as_u16(), &body) {
             let error = AppApiError::from_response(status.as_u16(), &body);
             log_warn!(
                 "[sfacg] App login rejected: http={}, api_code={:?}, error_code={:?}",
@@ -225,9 +226,13 @@ impl super::AppClient {
                 error.api_http_code,
                 error.api_error_code,
             );
-            return Err(AppApiError::local(format!("登录失败：{error}")));
+            return Err(error);
         }
-        cookie.ok_or_else(|| AppApiError::local("SF App 登录成功但未返回 App 会话 Cookie".to_string()))
+        cookie
+            .filter(|value| has_cookie_name(value, "session_APP"))
+            .ok_or_else(|| {
+                AppApiError::local("SF App 登录成功但未返回有效 App 会话 Cookie".to_string())
+            })
     }
 
     /// 读取当前账号资料。

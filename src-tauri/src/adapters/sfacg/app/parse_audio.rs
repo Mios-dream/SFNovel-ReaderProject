@@ -202,7 +202,7 @@ pub(super) fn walk_audio_catalog(
     }
 }
 
-/// 读取有声章节编号。专辑章节编号优先于来源小说章节编号。
+/// 从有声章节详情载荷中递归查找并校验首个可用的音频地址。
 pub(super) fn audio_source_from_payload(value: &Value) -> Option<String> {
     walk_audio_source(value, 0)
 }
@@ -212,8 +212,9 @@ pub(super) fn audio_source_from_payload(value: &Value) -> Option<String> {
 /// # 参数
 /// - `value`：当前遍历的 JSON 节点。
 /// - `depth`：当前递归深度，用于限制异常嵌套。
+///
 /// # 返回
-/// 在音频字段或嵌套对象中找到 HTTP(S) 地址时返回该地址。
+/// 在音频字段或嵌套对象中找到合法公网地址时返回规范化后的 `https://` 地址。
 fn walk_audio_source(value: &Value, depth: usize) -> Option<String> {
     if depth > 8 {
         return None;
@@ -248,7 +249,7 @@ fn walk_audio_source(value: &Value, depth: usize) -> Option<String> {
     }
 }
 
-/// 规范化音频字段中的绝对地址。
+/// 规范化并校验音频字段中的绝对地址（协议相对地址与 `http://` 统一升级为 `https://`）。
 fn normalize_audio_source(value: &str) -> Option<String> {
     let source = value.trim().replace("\\/", "/");
     let source = if let Some(relative) = source.strip_prefix("//") {
@@ -256,7 +257,7 @@ fn normalize_audio_source(value: &str) -> Option<String> {
     } else {
         source
     };
-    (source.starts_with("https://") || source.starts_with("http://")).then_some(source)
+    crate::adapters::sfacg::http::validate_asset_url(&source).ok()
 }
 
 #[cfg(test)]
@@ -410,12 +411,25 @@ mod tests {
     }
 
     #[test]
-    fn audio_source_normalizes_protocol_relative_url() {
+    fn audio_source_normalizes_urls_and_rejects_local_or_invalid() {
         let source = audio_source_from_payload(&json!({
-            "data": { "fileName": "//cdn.example.com/a.mp3" }
+            "data": { "fileName": "//audio.sfacg.com/a.mp3" }
         }));
+        assert_eq!(source.as_deref(), Some("https://audio.sfacg.com/a.mp3"));
 
-        assert_eq!(source.as_deref(), Some("https://cdn.example.com/a.mp3"));
+        let upgraded = audio_source_from_payload(&json!({
+            "fileName": "http://audio.sfacg.com/b.mp3"
+        }));
+        assert_eq!(upgraded.as_deref(), Some("https://audio.sfacg.com/b.mp3"));
+
+        let cdn = audio_source_from_payload(&json!({
+            "fileName": "//cdn.example.com/a.mp3"
+        }));
+        assert_eq!(cdn.as_deref(), Some("https://cdn.example.com/a.mp3"));
+
+        assert!(
+            audio_source_from_payload(&json!({ "fileName": "http://127.0.0.1/a.mp3" })).is_none()
+        );
     }
 
     #[test]
@@ -429,8 +443,9 @@ mod tests {
 
     #[test]
     fn audio_source_finds_audio_like_keys() {
-        let source = audio_source_from_payload(&json!({ "audioUrlV2": "https://x/a.mp3" }));
+        let source =
+            audio_source_from_payload(&json!({ "audioUrlV2": "https://audio.sfacg.com/a.mp3" }));
 
-        assert_eq!(source.as_deref(), Some("https://x/a.mp3"));
+        assert_eq!(source.as_deref(), Some("https://audio.sfacg.com/a.mp3"));
     }
 }

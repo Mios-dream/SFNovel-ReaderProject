@@ -80,17 +80,26 @@ impl DeviceProfile {
 
     /// 生成 App API 请求使用的 User-Agent。
     ///
-    /// 渠道尚未登记时，最后一段使用大写的厂商名。
+    /// 对厂商名、设备编号与渠道名统一清洗为合法的可见 ASCII 请求头片段，
+    /// 避免远程或系统字段含非法字节导致请求头构造失败。渠道尚未登记时，
+    /// 最后一段使用大写的厂商名。
     pub(crate) fn user_agent(&self) -> String {
-        let manufacturer = self.manufacturer.to_uppercase();
-        let channel = if self.init_channel.is_empty() {
+        let sanitized_manufacturer = sanitize_header_segment(&self.manufacturer).to_ascii_uppercase();
+        let manufacturer = if sanitized_manufacturer.is_empty() {
+            SF_DEVICE_MANUFACTURER.to_ascii_uppercase()
+        } else {
+            sanitized_manufacturer
+        };
+        let sanitized_channel = sanitize_header_segment(&self.init_channel);
+        let channel = if sanitized_channel.is_empty() {
             manufacturer.clone()
         } else {
-            self.init_channel.clone()
+            sanitized_channel
         };
+        let device_id = sanitize_header_segment(&self.device_id);
         format!(
-            "boluobao/{SF_APP_VERSION}(android;{})/{manufacturer}/{}/{channel}",
-            self.sdk, self.device_id
+            "boluobao/{SF_APP_VERSION}(android;{})/{manufacturer}/{device_id}/{channel}",
+            self.sdk
         )
     }
 
@@ -151,21 +160,36 @@ fn load_device_state() -> PersistedDeviceState {
         .unwrap_or_default()
 }
 
-/// 保存设备登记结果。
+/// 将用于 HTTP 请求头（如 `User-Agent` 段）的字段清洗为可打印 ASCII。
+///
+/// 去除首尾空白，丢弃控制字符、非 ASCII 字节以及路径分隔符 `/`，确保可安全写入请求头。
+fn sanitize_header_segment(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .filter(|character| character.is_ascii() && !character.is_ascii_control() && *character != '/')
+        .collect()
+}
+
+/// 原子保存设备登记结果；写入失败时记录告警，不中断调用路径。
 fn save_device_state(profile: &DeviceProfile) {
     let Some(path) = DEVICE_STATE_PATH.get() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let state = PersistedDeviceState {
         device_id: profile.device_id.clone(),
         oa_id: profile.oa_id.clone(),
-        init_channel: profile.init_channel.clone(),
+        init_channel: sanitize_header_segment(&profile.init_channel),
     };
-    if let Ok(text) = serde_json::to_string(&state) {
-        let _ = fs::write(path, text);
+    let payload = match serde_json::to_vec(&state) {
+        Ok(payload) => payload,
+        Err(error) => {
+            log_warn!("[sfacg] 序列化设备登记状态失败：{error}");
+            return;
+        }
+    };
+    if let Err(error) = crate::adapters::storage::replace_file(path, &payload, "设备登记状态") {
+        log_warn!("[sfacg] 保存设备登记状态失败：{error}");
     }
 }
 
@@ -176,11 +200,13 @@ fn save_device_state(profile: &DeviceProfile) {
 pub(crate) fn install_device_profile(profile: DeviceProfile) {
     let state = load_device_state();
     let mut profile = profile;
+    profile.manufacturer = sanitize_header_segment(&profile.manufacturer).to_ascii_lowercase();
+    profile.init_channel = sanitize_header_segment(&profile.init_channel);
     // 落盘身份优先：导入的多端会话必须重启后仍沿用同一个设备编号。
     if is_valid_uuid(&state.device_id) {
         profile.device_id = state.device_id.to_lowercase();
         profile.oa_id = state.oa_id;
-        profile.init_channel = state.init_channel;
+        profile.init_channel = sanitize_header_segment(&state.init_channel);
     }
     set_device_profile(profile);
 }
@@ -204,31 +230,34 @@ pub(crate) fn adopt_device_id(value: &str) -> AppResult<()> {
     })
 }
 
-/// 就地修改全局设备身份，并立即保存登记结果。
+/// 就地修改全局设备身份，并在释放内存锁后原子落盘登记结果。
 ///
 /// 设备身份只有这一份进程内副本，客户端不再各自持有快照。
 pub(crate) fn update_device_profile(update: impl FnOnce(&mut DeviceProfile)) -> AppResult<()> {
-    let current = DEVICE_PROFILE
-        .get()
-        .ok_or_else(|| AppError::internal("设备身份尚未初始化，请重启应用"))?;
-    let mut guard = current
-        .lock()
-        .map_err(|_| AppError::internal("设备身份状态不可用"))?;
-    update(&mut guard);
-    save_device_state(&guard);
+    let snapshot = {
+        let current = DEVICE_PROFILE
+            .get()
+            .ok_or_else(|| AppError::internal("设备身份尚未初始化，请重启应用"))?;
+        let mut guard = current
+            .lock()
+            .map_err(|_| AppError::internal("设备身份状态不可用"))?;
+        update(&mut guard);
+        guard.manufacturer = sanitize_header_segment(&guard.manufacturer).to_ascii_lowercase();
+        guard.init_channel = sanitize_header_segment(&guard.init_channel);
+        guard.clone()
+    };
+    save_device_state(&snapshot);
     Ok(())
 }
 
-/// 写入进程内设备身份。
+/// 原子初始化或覆盖写入进程内设备身份。
 fn set_device_profile(profile: DeviceProfile) {
-    match DEVICE_PROFILE.get() {
-        Some(current) => {
-            if let Ok(mut guard) = current.lock() {
-                *guard = profile;
-            }
-        }
-        None => {
-            let _ = DEVICE_PROFILE.set(Mutex::new(profile));
+    let mut pending = Some(profile);
+    let cell = DEVICE_PROFILE
+        .get_or_init(|| Mutex::new(pending.take().unwrap_or_else(DeviceProfile::generate)));
+    if let Some(profile) = pending {
+        if let Ok(mut guard) = cell.lock() {
+            *guard = profile;
         }
     }
 }

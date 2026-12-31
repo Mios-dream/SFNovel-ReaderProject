@@ -74,6 +74,19 @@ pub(crate) struct UserProfile {
     pub(crate) vip_name: String,
 }
 
+/// 未获取昵称时的默认展示名称。
+pub(crate) const DEFAULT_USER_NAME: &str = "已登录 SF 账号";
+
+/// 平台会话同步结果：区分桌面端不支持同步与 Android 同步后的会话状态。
+pub(crate) enum AuthSync {
+    /// 当前平台无外部原生会话源，保留内存会话。
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    Unsupported,
+    /// 平台已完成同步；`None` 表示原生侧已登出。
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    Synced(Option<AuthSession>),
+}
+
 /// App 与 Web Cookie 刻意分离，不能相互转换。
 #[derive(Clone, Default)]
 pub(crate) struct AuthSession {

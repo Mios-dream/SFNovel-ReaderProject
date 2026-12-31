@@ -71,6 +71,7 @@ pub(crate) struct DownloadJob {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) file: Option<String>,
     /// 关联的作品编号。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) novel_id: Option<i64>,
 }
 

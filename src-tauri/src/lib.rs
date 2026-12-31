@@ -94,37 +94,68 @@ pub fn run() {
             #[cfg(not(target_os = "android"))]
             setup_tray(&handle)?;
 
-            if let Ok(directory) = adapters::storage::paths::app_data_directory(&handle) {
-                application::state::install_profile_cache_path(
-                    directory.join("profile-cache.json"),
-                );
+            match adapters::storage::paths::app_data_directory(&handle) {
+                Ok(directory) => {
+                    application::state::install_profile_cache_path(
+                        directory.join("profile-cache.json"),
+                    );
+                }
+                Err(error) => {
+                    log_warn!("[startup] 无法解析应用数据目录，跳过账户资料缓存：{error}");
+                }
             }
 
             let storage = adapters::storage::NativeStorage::new(handle.clone());
             storage.purge_expired_catalogs();
-            let settings = storage.settings().unwrap_or_default();
+            let settings = match storage.settings() {
+                Ok(settings) => settings,
+                Err(error) => {
+                    log_warn!("[startup] 读取应用设置失败，使用默认设置：{error}");
+                    domain::settings::AppSettings::default()
+                }
+            };
             adapters::downloads::configure_concurrency(settings.download.max_concurrent_downloads);
             #[cfg(target_os = "windows")]
-            let _ = adapters::platform::set_autostart(settings.desktop.autostart);
+            if let Err(error) = adapters::platform::set_autostart(settings.desktop.autostart) {
+                log_warn!("[startup] 同步开机自启动状态失败：{error}");
+            }
             #[cfg(target_os = "android")]
             {
                 // 启动时把真实开关推给 Java 侧，修复升级、清数据或强制停止后丢失的定时任务。
                 let handle = handle.clone();
                 let enabled = settings.signin.auto_signin_enabled;
                 tauri::async_runtime::spawn(async move {
-                    let _ = adapters::platform::android::configure_auto_signin(&handle, enabled).await;
+                    if let Err(error) =
+                        adapters::platform::android::configure_auto_signin(&handle, enabled).await
+                    {
+                        log_warn!("[startup] 同步 Android 自动签到配置失败：{error}");
+                    }
                 });
             }
 
-            let _ = NativeDownloadGateway::new(handle.clone()).restore();
+            if let Err(error) = NativeDownloadGateway::new(handle.clone()).restore() {
+                log_warn!("[startup] 恢复下载队列快照失败：{error}");
+            }
 
             #[cfg(target_os = "windows")]
-            if let Ok(Some(session)) = restore_app_session(&handle) {
-                let _ = app.state::<AuthSessionState>().replace(Some(session));
+            match restore_app_session(&handle) {
+                Ok(Some(session)) => {
+                    if let Err(error) = app.state::<AuthSessionState>().replace(Some(session)) {
+                        log_warn!("[startup] 写入恢复的 App 会话失败：{error}");
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => log_warn!("[startup] 恢复 App 会话失败：{error}"),
             }
             #[cfg(target_os = "windows")]
-            if let Ok(Some(web_session)) = restore_web_session(&handle) {
-                let _ = app.state::<AuthSessionState>().merge_web(web_session);
+            match restore_web_session(&handle) {
+                Ok(Some(web_session)) => {
+                    if let Err(error) = app.state::<AuthSessionState>().merge_web(web_session) {
+                        log_warn!("[startup] 写入恢复的 Web 会话失败：{error}");
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => log_warn!("[startup] 恢复 Web 会话失败：{error}"),
             }
             #[cfg(not(target_os = "android"))]
             adapters::auto_signin::spawn(handle.clone());
@@ -169,7 +200,6 @@ pub fn run() {
 
     builder
         .invoke_handler(tauri::generate_handler![
-            commands::diagnostics::greet,
             commands::diagnostics::app_runtime_version,
             commands::library::list_local_library,
             commands::library::open_download_directory,
@@ -217,9 +247,7 @@ pub fn run() {
             commands::auth::logout,
             commands::auth::logout_app_session,
             commands::auth::logout_web_session,
-            commands::auth::verify_authenticated_request,
             commands::auth::get_account_profile,
-            commands::signin::get_signin_month,
             commands::signin::get_signin_overview,
             commands::signin::submit_signin,
             commands::signin::claim_signin_reward,
@@ -233,6 +261,11 @@ pub fn run() {
             commands::platform::request_ignore_battery_optimizations,
             commands::updates::check_update
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                crate::adapters::ocr::shutdown_worker(app);
+            }
+        });
 }

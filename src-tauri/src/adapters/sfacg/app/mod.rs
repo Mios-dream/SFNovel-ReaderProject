@@ -38,7 +38,7 @@ mod parse_detail;
 mod parsing;
 /// `SFSecurity` 请求签名生成。
 mod signing;
-/// 签到月历、连续天数、本周记录与奖励接口。
+/// 连续签到、本周记录与奖励接口。
 mod signin;
 /// 月票投递记录接口。
 mod tickets;

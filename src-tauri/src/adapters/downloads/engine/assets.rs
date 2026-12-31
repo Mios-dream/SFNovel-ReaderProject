@@ -54,15 +54,17 @@ pub(super) fn apply_detail_metadata(metadata: &mut WorkMetadata, detail: &NovelD
     }
 }
 
-/// 把相对资源地址转换为基于指定站点的绝对地址。
+/// 把相对或协议相对（`//...`）资源地址转换为基于指定站点的绝对地址。
 ///
 /// # 参数
-/// - `value`：上游返回的绝对或相对地址。
-/// - `base`：相对地址使用的站点根地址。
+/// - `value`：上游返回的绝对、协议相对或站点相对地址。
+/// - `base`：站点相对地址使用的根地址。
 fn absolute_asset_url(value: &str, base: &str) -> String {
     let value = value.trim();
     if value.starts_with("http://") || value.starts_with("https://") {
         value.to_string()
+    } else if value.starts_with("//") {
+        format!("https:{value}")
     } else {
         format!(
             "{}/{}",
@@ -72,17 +74,17 @@ fn absolute_asset_url(value: &str, base: &str) -> String {
     }
 }
 
-/// 使用已认证请求下载二进制资源。
+/// 使用已认证且经过域名白名单校验的请求下载二进制资源。
 ///
 /// # 参数
 /// - `source`：SF 资源客户端。
-/// - `url`：资源地址。
+/// - `url`：资源地址（将在构建请求前校验域名并强制 HTTPS）。
 /// - `referer`：请求所需 Referer。
 /// - `accept`：期望的 MIME 类型。
 /// - `label`：错误消息中的资源名称。
 ///
 /// # 错误
-/// 请求、HTTP 状态或响应体读取失败时返回带资源名称的错误。
+/// 地址校验、请求、HTTP 状态或响应体读取失败时返回错误。
 pub(super) async fn fetch_asset(
     source: &SfSource,
     url: &str,
@@ -91,7 +93,7 @@ pub(super) async fn fetch_asset(
     label: &str,
 ) -> AppResult<Vec<u8>> {
     source
-        .asset_request(url, referer, accept)
+        .asset_request(url, referer, accept)?
         .send()
         .await
         .map_err(|error| AppError::upstream(format!("无法下载{label}：{error}")))?

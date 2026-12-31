@@ -1,8 +1,11 @@
+//! 网页公开书架发现与小说/漫画卡片解析。
+
 use super::auth::is_safe_account_name;
-use crate::domain::error::{AppError, AppResult};
 use super::html::{extract_js_field, extract_numeric_attribute, strip_html_text};
 use super::WebClient;
+use crate::adapters::sfacg::is_comic_folder;
 use crate::domain::catalog::{PublicShelf, PublicShelfItem};
+use crate::domain::error::{AppError, AppResult};
 
 /// 小说详情页地址前缀，同时用作小说卡片的定位标记。
 const NOVEL_URL_PREFIX: &str = "https://book.sfacg.com/Novel/";
@@ -71,7 +74,7 @@ impl WebClient {
     async fn public_shelf_account(&self) -> AppResult<String> {
         let account = self.get_login_info().await?;
         if extract_js_field(&account, "login").as_deref() != Some("true") {
-            return Err(AppError::upstream("网页登录会话已失效"));
+            return Err(AppError::unauthenticated("网页登录会话已失效"));
         }
         extract_js_field(&account, "name")
             .filter(|value| is_safe_account_name(value))
@@ -239,7 +242,7 @@ fn parse_public_comic_items(html: &str) -> Vec<PublicShelfItem> {
     while let Some(offset) = html[cursor..].find(COMIC_URL_PREFIX) {
         let url_start = cursor + offset;
         cursor = url_start + COMIC_URL_PREFIX.len();
-        let Some(folder_end) = html[cursor..].find('/') else {
+        let Some(folder_end) = html[cursor..].find(['/', '"', '\'']) else {
             continue;
         };
         let folder = html[cursor..cursor + folder_end].trim();
@@ -276,20 +279,26 @@ fn parse_public_comic_items(html: &str) -> Vec<PublicShelfItem> {
     result
 }
 
-/// 判断字符串是否可作为安全的漫画目录标识。
-fn is_comic_folder(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 100
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
-}
-
 /// 从卡片中提取标题、作者与封面。标题缺失视为无效卡片。
+///
+/// 作者文本允许被 `<a>`/`<span>` 等行内标签包裹，并截断至下一个块级/换行/图片标签，
+/// 避免吞并卡片后续的更新或简介文本。
 fn card_fields(card: &str) -> Option<CardFields> {
     Some(CardFields {
         title: anchor_text(card, "<b><a")?,
         author: card
             .find("作者：")
-            .map(|position| strip_html_text(&card[position + "作者：".len()..]))
+            .map(|position| {
+                let tail = &card[position + "作者：".len()..];
+                let lower = tail.to_ascii_lowercase();
+                let end = ["<br", "<img", "</li", "</p", "</div", "</ul", "最新："]
+                    .into_iter()
+                    .filter_map(|marker| lower.find(marker))
+                    .min()
+                    .unwrap_or(tail.len());
+                strip_html_text(&tail[..end])
+            })
+            .filter(|author| !author.is_empty())
             .unwrap_or_else(|| "未知作者".to_string()),
         cover: attribute_value(card, "src=\"").unwrap_or_default(),
     })
@@ -313,15 +322,22 @@ fn attribute_value(card: &str, marker: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{card_fields, parse_public_pocket_items};
+    use super::{
+        card_fields, parse_public_comic_items, parse_public_pocket_items,
+        parse_public_pocket_page_count, parse_public_pockets,
+    };
 
     #[test]
-    fn extracts_card_fields() {
-        let card = r#"<li><b><a href="/Novel/123/">标题甲</a></b>作者：甲作者<img src="//i.sfacg.com/a.jpg"></li>"#;
+    fn extracts_card_fields_and_bounds_author_before_next_tag() {
+        let card = r#"<li><b><a href="/Novel/123/">标题甲</a></b>作者：甲作者<br>最新：第10章<img src="//i.sfacg.com/a.jpg"></li>"#;
         let fields = card_fields(card).expect("应能解析卡片");
         assert_eq!(fields.title, "标题甲");
         assert_eq!(fields.author, "甲作者");
         assert_eq!(fields.cover, "//i.sfacg.com/a.jpg");
+
+        let linked_author = r#"<li><b><a href="/Novel/456/">标题乙</a></b>作者：<a href="/author/1">乙作者</a><br>最新：第2章</li>"#;
+        let linked = card_fields(linked_author).expect("应能解析带链接作者的卡片");
+        assert_eq!(linked.author, "乙作者");
     }
 
     #[test]
@@ -332,5 +348,31 @@ mod tests {
         assert_eq!(items[0].id, 9527);
         assert_eq!(items[0].kind, "novel");
         assert_eq!(items[0].title, "作品");
+    }
+
+    #[test]
+    fn parses_comic_items_with_unquoted_eid_and_quoted_folder_boundary() {
+        let html = r#"
+            <ul eid=321><li><b><a href="https://manhua.sfacg.com/mh/ComicA">漫画甲</a></b>作者：绘师<img src="https://i.sfacg.com/m.jpg"></li></ul>
+            <ul eid="322"><li><b><a href="https://manhua.sfacg.com/mh/../evil/">非法</a></b>作者：无</li></ul>
+        "#;
+        let comics = parse_public_comic_items(html);
+        assert_eq!(comics.len(), 1);
+        assert_eq!(comics[0].id, 321);
+        assert_eq!(comics[0].source_path.as_deref(), Some("ComicA"));
+        assert_eq!(comics[0].author, "绘师");
+    }
+
+    #[test]
+    fn parses_pockets_and_caps_page_count() {
+        let html = r#"<a href="/p/11/">默认</a><a href="/p/11/">重复</a><a href="/p/22/"><b>漫画</b></a>"#;
+        assert_eq!(
+            parse_public_pockets(html),
+            vec![(11, "默认".to_string()), (22, "漫画".to_string())]
+        );
+        assert_eq!(
+            parse_public_pocket_page_count(r#"<a href="/p/11/5/">5</a><a href="/p/11/999/">末页</a>"#, 11),
+            100
+        );
     }
 }

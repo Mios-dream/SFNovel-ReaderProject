@@ -32,6 +32,9 @@ internal const val APP_SESSION_KEY = "app-session"
 private const val DEVICE_PROFILE_KEY = "device-profile"
 private const val KEY_ALIAS = "sfacg-auth-key"
 
+/** 串行化 AndroidKeyStore 密钥查询与首次生成，避免并发写覆盖同一别名导致已加密会话失效。 */
+private val KEYSTORE_LOCK = Any()
+
 internal data class AndroidDeviceProfile(
     val deviceId: String,
     val sdk: Int,
@@ -85,9 +88,9 @@ private fun readCachedDeviceProfile(context: Context): AndroidDeviceProfile? {
     }
 }
 
-private fun getKeystoreKey(): SecretKey {
+private fun getKeystoreKey(): SecretKey = synchronized(KEYSTORE_LOCK) {
     val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+    (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@synchronized it }
     val generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
     generator.init(
         android.security.keystore.KeyGenParameterSpec.Builder(
@@ -99,7 +102,7 @@ private fun getKeystoreKey(): SecretKey {
             .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
             .build(),
     )
-    return generator.generateKey()
+    generator.generateKey()
 }
 
 internal fun writeEncryptedPreference(context: Context, key: String, value: String) {
@@ -163,8 +166,17 @@ class AutoSigninWorker(context: Context, params: WorkerParameters) : Worker(cont
         }
     }
 
+    /**
+     * 检查自动签到开关与登录会话并调用原生签到桥接。
+     *
+     * 进入即复查 `ENABLED_KEY`，防止开关关闭瞬间已出队的 WorkManager 任务继续提交签到。
+     */
     private fun check(): Result {
         val context = applicationContext
+        if (!AutoSigninScheduler.isEnabled(context)) {
+            Log.i(LOG_TAG, "自动签到已关闭，跳过本次检查")
+            return Result.success()
+        }
         val cookie = readEncryptedPreference(context, APP_SESSION_KEY)
         if (cookie.isNullOrBlank()) {
             Log.i(LOG_TAG, "未登录，跳过自动签到")
@@ -220,14 +232,19 @@ internal object AutoSigninScheduler {
     private const val RETRY_BACKOFF_MINUTES = 30L
     private const val ENABLED_KEY = "auto-signin-enabled"
 
+    /** 查询当前已持久化的自动签到开关状态。 */
+    fun isEnabled(context: Context): Boolean =
+        context.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(ENABLED_KEY, false)
+
     /**
-     * 保存开关状态并按需重排任务。
+     * 保存开关状态并按需重排或取消调度任务。
      *
-     * 周期任务本身会重试，因此这里用 UPDATE 只更新参数，不清除已有运行历史；
-     * 启动时也调用一次，修复升级、清数据或强制停止后丢失的调度。
+     * 关闭时同时取消周期任务与启动一次性检查任务，避免已排队的检查继续执行；
+     * 开启时使用 UPDATE 保留运行历史并立即触发一次检查。
      *
-     * 首次延迟为 0：关闭开关时已经取消任务，重新打开会新建一条周期任务，
-     * 这条任务在联网条件满足后立即执行一次，用户不必等满一个周期。
+     * @param context 应用上下文。
+     * @param enabled 是否开启自动签到。
      */
     fun sync(context: Context, enabled: Boolean) {
         context.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
@@ -235,6 +252,7 @@ internal object AutoSigninScheduler {
         val manager = WorkManager.getInstance(context)
         if (!enabled) {
             manager.cancelUniqueWork(WORK_NAME)
+            manager.cancelUniqueWork(CHECK_WORK_NAME)
             return
         }
         val request = PeriodicWorkRequest.Builder(
@@ -264,9 +282,7 @@ internal object AutoSigninScheduler {
      * 不发起请求；未签则当场提交，不必再等近一个周期。
      */
     fun checkNow(context: Context) {
-        val enabled = context.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
-            .getBoolean(ENABLED_KEY, false)
-        if (!enabled) return
+        if (!isEnabled(context)) return
         val request = OneTimeWorkRequest.Builder(AutoSigninWorker::class.java)
             .setInputData(Data.Builder().putBoolean(ONE_SHOT_KEY, true).build())
             .setConstraints(networkConstraint())
@@ -277,9 +293,7 @@ internal object AutoSigninScheduler {
 
     /** 按上次保存的开关状态恢复调度。 */
     fun restore(context: Context) {
-        val enabled = context.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
-            .getBoolean(ENABLED_KEY, false)
-        sync(context, enabled)
+        sync(context, isEnabled(context))
     }
 
     /** 周期任务与一次性检查共用的联网约束。 */

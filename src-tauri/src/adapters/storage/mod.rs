@@ -16,7 +16,7 @@ use crate::domain::error::{AppError, AppResult};
 use async_trait::async_trait;
 use tauri::AppHandle;
 
-pub(crate) use atomic::replace_file;
+pub(crate) use atomic::{commit as commit_file, ensure_parent_dir, replace_file, temporary_path};
 pub(crate) use book::{
     downloaded_text_chapter_ids, read_book_manifest, read_chapter_store, write_book_manifest,
     write_chapter_store,
@@ -88,14 +88,6 @@ impl NativeStorage {
     /// 清理应用目录中超过保留时间的在线目录缓存。
     pub(crate) fn purge_expired_catalogs(&self) {
         catalog_cache::purge_expired(&self.app);
-    }
-
-    /// 请求或确认外部存储访问权限。
-    ///
-    /// # 错误
-    /// 平台权限查询失败时返回错误消息。
-    pub(crate) async fn ensure_external_storage_access(&self) -> AppResult<bool> {
-        settings::ensure_external_storage_access(&self.app).await
     }
 }
 

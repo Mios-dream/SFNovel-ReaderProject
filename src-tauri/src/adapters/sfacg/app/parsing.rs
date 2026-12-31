@@ -1,4 +1,7 @@
 //! App API JSON 字段提取工具。
+//!
+//! 所有提取函数均按候选键顺序先查根对象再查 `expand` 子对象，并对每个候选值
+//! 尝试解析：遇到 `null`、空串或类型不匹配时不会短路，确保回退字段能够生效。
 
 use serde_json::Value;
 
@@ -21,6 +24,9 @@ pub(super) fn audio_chapter_id(value: &Value) -> Option<i64> {
 
 /// 按候选字段名读取整数，兼容数字和数字字符串。
 ///
+/// 先按顺序尝试根对象中的候选键，再尝试 `expand` 子对象；遇到 `null` 或非数字值时
+/// 会继续尝试后续候选键。
+///
 /// # 参数
 /// - `value`：待解析的 JSON 对象。
 /// - `keys`：按优先级排列的字段名。
@@ -28,18 +34,25 @@ pub(super) fn audio_chapter_id(value: &Value) -> Option<i64> {
 /// # 返回
 /// 返回首个可转换且有符号表示安全的 `i64`。
 pub(super) fn json_i64_field(value: &Value, keys: &[&str]) -> Option<i64> {
-    let value = json_field(value, keys)?;
-    value
-        .as_i64()
-        .or_else(|| value.as_u64().and_then(|number| i64::try_from(number).ok()))
-        .or_else(|| {
-            value
-                .as_str()
-                .and_then(|text| text.trim().parse::<i64>().ok())
-        })
+    find_parsed_field(value, keys, |candidate| {
+        candidate
+            .as_i64()
+            .or_else(|| {
+                candidate
+                    .as_u64()
+                    .and_then(|number| i64::try_from(number).ok())
+            })
+            .or_else(|| {
+                candidate
+                    .as_str()
+                    .and_then(|text| text.trim().parse::<i64>().ok())
+            })
+    })
 }
 
-/// 按候选字段名读取布尔值，兼容布尔、整数和 `"true"`/`"1"` 字符串。
+/// 按候选字段名读取布尔值，兼容布尔、整数和大小写无关的 `"true"`/`"false"`/`"1"`/`"0"`。
+///
+/// 无法识别的字符串或 `null` 视为解析失败（`None`），继续尝试后续候选键与 `expand`。
 ///
 /// # 参数
 /// - `value`：待解析的 JSON 对象。
@@ -48,17 +61,26 @@ pub(super) fn json_i64_field(value: &Value, keys: &[&str]) -> Option<i64> {
 /// # 返回
 /// 返回首个可识别的布尔值。
 pub(super) fn json_bool_field(value: &Value, keys: &[&str]) -> Option<bool> {
-    let value = json_field(value, keys)?;
-    value.as_bool().or_else(|| {
-        value.as_i64().map(|number| number != 0).or_else(|| {
-            value
-                .as_str()
-                .map(|text| matches!(text.trim(), "true" | "1"))
-        })
+    find_parsed_field(value, keys, |candidate| {
+        candidate
+            .as_bool()
+            .or_else(|| candidate.as_i64().map(|number| number != 0))
+            .or_else(|| {
+                let text = candidate.as_str()?.trim();
+                if text.eq_ignore_ascii_case("true") || text == "1" {
+                    Some(true)
+                } else if text.eq_ignore_ascii_case("false") || text == "0" {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
     })
 }
 
 /// 按候选字段名读取非空文本并去除首尾空白。
+///
+/// 根对象中的 `null` 或纯空白字符串不会短路，会继续尝试后续候选键与 `expand`。
 ///
 /// # 参数
 /// - `value`：待解析的 JSON 对象。
@@ -67,45 +89,28 @@ pub(super) fn json_bool_field(value: &Value, keys: &[&str]) -> Option<bool> {
 /// # 返回
 /// 返回首个非空文本字段。
 pub(super) fn json_text_field(value: &Value, keys: &[&str]) -> Option<String> {
-    json_field(value, keys)?
-        .as_str()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(ToString::to_string)
-}
-
-/// 按候选字段名查找 JSON 值，并回退到 `expand` 子对象。
-///
-/// # 参数
-/// - `value`：待查找的 JSON 对象。
-/// - `keys`：按优先级排列的字段名。
-///
-/// # 返回
-/// 返回根对象或 `expand` 子对象中的首个匹配值。
-pub(super) fn json_field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
-    keys.iter().find_map(|key| value.get(*key)).or_else(|| {
-        let expand = value.get("expand")?;
-        keys.iter().find_map(|key| expand.get(*key))
-    })
-}
-
-/// 按候选字段名读取详情文本，同时兼容根对象和 `expand` 子对象。
-///
-/// # 参数
-/// - `detail`：作品或章节详情 JSON。
-/// - `keys`：按优先级排列的字段名。
-///
-/// # 返回
-/// 返回首个非空文本字段。
-pub(super) fn payload_text(detail: &Value, keys: &[&str]) -> Option<String> {
-    keys.iter().find_map(|key| {
-        detail
-            .get(*key)
-            .or_else(|| detail.get("expand").and_then(|expand| expand.get(*key)))
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
+    find_parsed_field(value, keys, |candidate| {
+        candidate
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
             .map(ToString::to_string)
     })
+}
+
+/// 按候选键顺序依次在根对象与 `expand` 子对象中执行解析，返回首个成功结果。
+fn find_parsed_field<T>(
+    value: &Value,
+    keys: &[&str],
+    mut parse: impl FnMut(&Value) -> Option<T>,
+) -> Option<T> {
+    keys.iter()
+        .find_map(|key| value.get(*key).and_then(&mut parse))
+        .or_else(|| {
+            let expand = value.get("expand")?;
+            keys.iter()
+                .find_map(|key| expand.get(*key).and_then(&mut parse))
+        })
 }
 
 /// 解析标签数组，兼容字符串标签和带 `tagName` 的对象标签。

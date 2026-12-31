@@ -1,13 +1,17 @@
+//! 漫画详情、目录、标识与章节图片地址接口。
+
 use super::constants::COMIC_CHAPTER_EXPAND;
 use super::error::AppApiError;
 use super::parse_detail::detail_from_comic_payload;
 use super::AppClient;
+use crate::adapters::sfacg::http::validate_asset_url;
+use crate::adapters::sfacg::is_comic_folder;
 use crate::domain::catalog::{ComicChapter, ComicUnlockState, NovelDetail};
 use crate::domain::ids::validate_comic_id;
 use serde_json::Value;
 
 impl AppClient {
-    /// 读取漫画标题和来源目录标识。
+    /// 读取漫画标题和经过白名单校验的来源目录标识。
     ///
     /// # 参数
     /// - `comic_id`：漫画编号。
@@ -16,7 +20,7 @@ impl AppClient {
     /// 返回 `(漫画标题, 来源目录标识)`。
     ///
     /// # 错误
-    /// 编号无效、上游请求失败，或响应缺少标题、目录标识时返回错误。
+    /// 编号无效、上游请求失败，或响应缺少标题、合法目录标识时返回错误。
     pub(crate) async fn comic_identity(
         &self,
         comic_id: i64,
@@ -29,14 +33,16 @@ impl AppClient {
         let title = detail
             .get("comicName")
             .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
             .ok_or_else(|| AppApiError::local("SF 漫画接口未返回作品名称".to_string()))?
             .to_string();
         let folder = detail
             .get("folderName")
             .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppApiError::local("SF 漫画接口未返回目录标识".to_string()))?
+            .map(str::trim)
+            .filter(|value| is_comic_folder(value))
+            .ok_or_else(|| AppApiError::local("SF 漫画接口未返回有效目录标识".to_string()))?
             .to_string();
         Ok((title, folder))
     }
@@ -81,7 +87,11 @@ impl AppClient {
         let mut chapters = Vec::with_capacity(items.len());
         let mut seen = std::collections::HashSet::new();
         for item in items {
-            let Some(id) = item.get("chapterId").and_then(Value::as_i64) else {
+            let Some(id) = item
+                .get("chapterId")
+                .and_then(Value::as_i64)
+                .filter(|id| *id > 0)
+            else {
                 continue;
             };
             let Some(path_name) = item
@@ -152,7 +162,7 @@ impl AppClient {
         chapters.reverse();
         Ok(chapters)
     }
-    /// 通过 App 接口读取漫画章节图片地址。
+    /// 通过 App 接口读取并校验漫画章节图片地址，仅保留合法的公网 HTTPS 地址。
     pub(crate) async fn get_comic_chapter_images(
         &self,
         comic_id: i64,
@@ -176,8 +186,7 @@ impl AppClient {
             .ok_or_else(|| AppApiError::local("SF 漫画图片接口未返回图片".to_string()))?
             .iter()
             .filter_map(Value::as_str)
-            .filter(|url| url.starts_with("https://"))
-            .map(ToString::to_string)
+            .filter_map(|url| validate_asset_url(url).ok())
             .collect::<Vec<_>>();
         if images.is_empty() {
             return Err(AppApiError::local("该漫画章节没有可读取的图片".to_string()));

@@ -1,7 +1,9 @@
 //! 书库目录、书籍清单与本地媒体读取。
 
 use super::atomic::{read_or_default, write_atomically};
-use super::paths::{library_directory, local_book_directory, safe_library_name};
+use super::paths::{
+    library_directory, local_book_directory, resolve_book_delete_target, safe_library_name,
+};
 use crate::domain::download::MediaKind;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::library::{
@@ -64,30 +66,41 @@ pub(crate) fn downloaded_text_chapter_ids(store: &ChapterIndex) -> Vec<i64> {
     ids
 }
 
-/// 扫描书库并返回书籍摘要。
+/// 扫描书库并返回书籍摘要；单个条目读取失败时记告警并跳过，避免整库不可见。
 ///
 /// # 参数
 /// - `app`：Tauri 应用句柄。
 ///
 /// # 错误
-/// 书库目录或条目元数据无法读取时返回错误消息。
+/// 书库根目录无法打开时返回错误消息。
 pub(crate) fn list(app: &tauri::AppHandle) -> AppResult<Vec<LibraryEntry>> {
     let directory = library_directory(app)?;
     let entries = fs::read_dir(&directory)
         .map_err(|error| AppError::storage(format!("无法读取本地书库：{error}")))?;
     let mut books = Vec::new();
     for entry in entries {
-        let entry =
-            entry.map_err(|error| AppError::storage(format!("读取书库条目失败：{error}")))?;
-        let metadata = entry
-            .metadata()
-            .map_err(|error| AppError::storage(format!("读取书库条目元数据失败：{error}")))?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                log_warn!("[library] 跳过不可读的书库条目：{error}");
+                continue;
+            }
+        };
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                log_warn!(
+                    "[library] 跳过无法读取元数据的书库条目 {:?}：{error}",
+                    entry.file_name()
+                );
+                continue;
+            }
+        };
         if !metadata.is_dir() {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        let text =
-            entry.path().join(CHAPTERS_FILE).exists() || entry.path().join("book.md").exists();
+        let text = entry.path().join(CHAPTERS_FILE).is_file();
         let audio = entry.path().join("audio").is_dir();
         let comic = entry.path().join("comic").is_dir();
         let author = read_book_manifest(&entry.path()).ok().and_then(|manifest| {
@@ -130,7 +143,8 @@ pub(crate) fn list(app: &tauri::AppHandle) -> AppResult<Vec<LibraryEntry>> {
 /// # 错误
 /// 书籍目录、清单、章节索引或媒体目录读取失败时返回错误消息。
 pub(crate) fn detail(app: &tauri::AppHandle, name: &str) -> AppResult<BookDetail> {
-    let directory = local_book_directory(app, name)?;
+    let trimmed = name.trim();
+    let directory = local_book_directory(app, trimmed)?;
     let metadata = read_book_manifest(&directory)?;
     let store = read_chapter_store(&directory)?;
     let mut chapters: Vec<_> = store.chapters.into_values().collect();
@@ -154,13 +168,13 @@ pub(crate) fn detail(app: &tauri::AppHandle, name: &str) -> AppResult<BookDetail
                 title: chapter.title,
             });
     }
-    let epub_name = format!("{}.epub", name);
+    let epub_name = format!("{trimmed}.epub");
     let epub_path = directory.join(&epub_name);
     let epub_href = epub_path
         .is_file()
         .then(|| epub_path.to_string_lossy().into_owned());
     Ok(BookDetail {
-        name: name.to_string(),
+        name: trimmed.to_string(),
         novel: work_detail(metadata.novel, &directory, "novel-cover.jpeg"),
         audio: work_detail(metadata.audio, &directory, "audio-cover.jpeg"),
         comic: work_detail(metadata.comic, &directory, "comic-cover.jpeg"),
@@ -423,11 +437,18 @@ pub(crate) fn downloaded_ids(
 
 /// 删除一本本地书籍的全部文件。
 ///
+/// 在已校验的书库根目录下定位非规范化直接子路径并拒绝符号链接，避免误删链接目标。
+///
+/// # 参数
+/// - `app`：Tauri 应用句柄。
+/// - `name`：本地书籍目录名。
+///
 /// # 错误
 /// 目录非法、书籍不存在或删除失败时返回错误消息。
 pub(crate) fn delete(app: &tauri::AppHandle, name: &str) -> AppResult<()> {
-    let directory = local_book_directory(app, name)?;
-    fs::remove_dir_all(directory)
+    let root = library_directory(app)?;
+    let target = resolve_book_delete_target(&root, name)?;
+    fs::remove_dir_all(target)
         .map_err(|error| AppError::storage(format!("删除本地书籍失败：{error}")))
 }
 

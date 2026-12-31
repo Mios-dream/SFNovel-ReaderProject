@@ -1,3 +1,5 @@
+//! 文字章节正文、目录读取与章节购买接口。
+
 use super::error::AppApiError;
 use super::parse_catalog::parse_chapter_catalog;
 use super::parsing::json_bool_field;
@@ -10,11 +12,13 @@ use serde_json::Value;
 impl AppClient {
     /// 读取文字章节正文及其所属作品、分卷编号。
     ///
+    /// 正文体积较大且多为单次读取，不进入进程内共享响应缓存。
+    ///
     /// # 参数
     /// - `chapter_id`：待读取的章节编号。
     ///
     /// # 返回
-    /// 返回正文、所属小说编号和所属分卷编号。
+    /// 返回正文、加密标记、所属小说编号和所属分卷编号。
     ///
     /// # 错误
     /// 章节编号无效、上游未返回正文或缺少作品归属信息时返回错误。
@@ -26,7 +30,7 @@ impl AppClient {
             return Err(AppApiError::local("章节编号无效".to_string()));
         }
         let response = self
-            .get_data(
+            .get_data_typed(
                 &format!("/Chaps/{chapter_id}"),
                 &[("expand", "content,isContentEncrypted".to_string())],
             )
@@ -112,11 +116,6 @@ impl AppClient {
         match kind {
             "novel" => {
                 self.invalidate_get(&format!("/novels/{target_id}/dirs"), &[]);
-                self.invalidate_matching(|key| {
-                    chapter_ids
-                        .iter()
-                        .any(|id| key.contains(&format!("|/Chaps/{id}")))
-                });
             }
             "audio" => {
                 self.invalidate_matching(|key| {

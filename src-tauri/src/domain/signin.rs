@@ -1,4 +1,4 @@
-//! 签到月历、连续天数、本周记录、奖励模型与应签日期计算。
+//! 签到连续天数、本周记录、奖励模型与应签日期计算。
 
 use crate::domain::error::AppResult;
 use crate::domain::time::beijing_date_and_hour;
@@ -7,18 +7,6 @@ use std::time::SystemTime;
 
 /// 上游维护在 1 点结束；0 点到 1 点之间签到接口不可用。
 const MAINTENANCE_END_HOUR: u32 = 1;
-
-/// 一个已签到的自然日。
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SigninDay {
-    /// 年份。
-    pub(crate) year: i64,
-    /// 月份。
-    pub(crate) month: i64,
-    /// 当月日期。
-    pub(crate) day: i64,
-}
 
 /// 连续签到摘要。
 #[derive(Clone, Debug, Serialize)]

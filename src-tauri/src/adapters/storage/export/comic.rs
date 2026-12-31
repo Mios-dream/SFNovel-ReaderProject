@@ -1,14 +1,16 @@
 //! 漫画导出（图片 + 目录 ZIP）。
 
-use super::{create_archive, deflated, finish_archive, storage_error, write_entry, ExportData};
+use super::{
+    create_archive, deflated, finish_archive, media_zip_options, write_entry, write_file_entry,
+    ExportData,
+};
 use crate::domain::error::{AppError, AppResult};
-use std::fs;
 use std::path::Path;
 
 /// 包内漫画目录的文件名。
 const CATALOG: &str = "目录.txt";
 
-/// 将漫画章节和目录信息打包为 ZIP。
+/// 将漫画章节和目录信息流式打包为 ZIP；已压缩图片采用 `Stored` 直存。
 ///
 /// # 参数
 /// - `target`：ZIP 目标路径。
@@ -18,7 +20,6 @@ const CATALOG: &str = "目录.txt";
 /// 文件创建、图片读取或 ZIP 写入失败时返回存储类错误。
 pub(super) fn write(target: &Path, data: &ExportData) -> AppResult<()> {
     let mut archive = create_archive(target, "漫画导出")?;
-    let options = deflated();
     let mut catalog = format!(
         "{}\n{}\n\n{}\n\n",
         data.title, data.author, data.description
@@ -26,8 +27,8 @@ pub(super) fn write(target: &Path, data: &ExportData) -> AppResult<()> {
     for (chapter_index, chapter) in data.comic_chapters.iter().enumerate() {
         catalog.push_str(&format!("{:03}. {}\n", chapter_index + 1, chapter.title));
         for (page_index, page) in chapter.pages.iter().enumerate() {
-            let bytes = fs::read(page).map_err(|error| storage_error("无法读取漫画页面", error))?;
-            write_entry(
+            let source = Path::new(page);
+            write_file_entry(
                 &mut archive,
                 &format!(
                     "comic/{:03}/{:03}.{}",
@@ -35,8 +36,9 @@ pub(super) fn write(target: &Path, data: &ExportData) -> AppResult<()> {
                     page_index + 1,
                     page_extension(page)
                 ),
-                options,
-                &bytes,
+                source,
+                media_zip_options(source),
+                "无法读取漫画页面",
                 "漫画归档",
             )?;
         }
@@ -44,7 +46,7 @@ pub(super) fn write(target: &Path, data: &ExportData) -> AppResult<()> {
     write_entry(
         &mut archive,
         CATALOG,
-        options,
+        deflated(),
         catalog.as_bytes(),
         "漫画目录",
     )?;

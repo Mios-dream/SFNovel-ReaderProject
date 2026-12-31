@@ -1,3 +1,5 @@
+//! App 文字小说分卷目录解析。
+
 use super::error::AppApiError;
 use crate::domain::catalog::{ChapterSummary, ChapterVolume, TextAccessState};
 use serde_json::Value;
@@ -5,15 +7,15 @@ use std::cell::Cell;
 
 /// 将 App 小说目录响应转换为领域分卷列表。
 ///
-/// 保留章节编号、标题、VIP 标记和火券价格；当前会话已购的 VIP 章节价格为 0。
-/// 缺少编号的分卷或章节无法拼出上游地址，会被丢弃并汇总成一条告警，
-/// 便于在上游字段变化时从日志发现，而不是让用户以为章节本来就少。
+/// 保留正数编号的章节、标题、VIP 标记和火券价格；与有声/漫画目录一致，
+/// `needFireMoney > 0` 同样视为未解锁的 VIP 章节，当前会话已购的 VIP 章节价格为 0。
+/// 缺少或非正数编号的分卷/章节会被丢弃并汇总成一条告警，便于在上游字段变化时从日志发现。
 ///
 /// # 参数
 /// - `response`：包含 `volumeList` 或 `volumes` 的 App 目录 JSON。
 ///
 /// # 返回
-/// 返回仅含有效编号分卷的目录列表。
+/// 返回仅含有效正数编号分卷和章节的目录列表。
 ///
 /// # 错误
 /// 响应缺少分卷数组时返回错误。
@@ -46,19 +48,24 @@ pub(super) fn parse_chapter_catalog(response: &Value) -> Result<Vec<ChapterVolum
                     .into_iter()
                     .flatten()
                     .filter_map(|chapter| {
-                        let Some(chap_id) = chapter.get("chapId").and_then(Value::as_i64) else {
+                        let Some(chap_id) = chapter
+                            .get("chapId")
+                            .and_then(Value::as_i64)
+                            .filter(|id| *id > 0)
+                        else {
                             dropped_chapters.set(dropped_chapters.get() + 1);
                             return None;
                         };
-                        let is_vip = chapter
-                            .get("isVip")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
                         let need_fire_money = chapter
                             .get("needFireMoney")
                             .and_then(Value::as_i64)
                             .unwrap_or(0)
                             .max(0);
+                        let is_vip = chapter
+                            .get("isVip")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                            || need_fire_money > 0;
                         let is_available = !is_vip || need_fire_money == 0;
                         let origin_need_fire_money = if is_available {
                             0
@@ -225,6 +232,29 @@ mod tests {
         assert_eq!(volumes[0].volume_id, 5);
         assert_eq!(volumes[0].chapters.len(), 1, "缺少编号的章节应被丢弃");
         assert_eq!(volumes[0].chapters[0].chap_id, 10);
+    }
+
+    #[test]
+    fn treats_positive_fire_money_as_unavailable_vip_and_drops_non_positive_ids() {
+        let volumes = parse_chapter_catalog(&json!({
+            "volumeList": [{
+                "volumeId": 1,
+                "chapterList": [
+                    { "chapId": 0, "title": "零号章节" },
+                    { "chapId": -3, "title": "负号章节" },
+                    { "chapId": 9, "title": "仅标价章节", "isVip": false, "needFireMoney": 12 }
+                ]
+            }]
+        }))
+        .unwrap();
+
+        assert_eq!(volumes[0].chapters.len(), 1);
+        let chapter = &volumes[0].chapters[0];
+        assert_eq!(chapter.chap_id, 9);
+        assert!(chapter.is_vip);
+        assert_eq!(chapter.need_fire_money, 12);
+        assert_eq!(chapter.origin_need_fire_money, 12);
+        assert!(matches!(chapter.access_state, TextAccessState::Unavailable));
     }
 
     #[test]

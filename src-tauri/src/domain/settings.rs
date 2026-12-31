@@ -41,8 +41,10 @@ pub(crate) struct AppSettings {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DownloadSettings {
     /// 相邻网络请求之间的最小间隔，单位毫秒。
+    #[serde(default = "default_request_interval_ms")]
     pub(crate) request_interval_ms: u64,
     /// 同时运行的下载任务上限。
+    #[serde(default = "default_max_concurrent_downloads")]
     pub(crate) max_concurrent_downloads: u8,
     /// 是否对下载的图片执行 OCR 恢复并保存过程文件。
     #[serde(default)]
@@ -52,11 +54,21 @@ pub(crate) struct DownloadSettings {
 impl Default for DownloadSettings {
     fn default() -> Self {
         Self {
-            request_interval_ms: 500,
-            max_concurrent_downloads: 1,
+            request_interval_ms: default_request_interval_ms(),
+            max_concurrent_downloads: default_max_concurrent_downloads(),
             ocr_process_files_enabled: false,
         }
     }
+}
+
+/// 返回下载请求默认最小间隔（毫秒）。
+fn default_request_interval_ms() -> u64 {
+    500
+}
+
+/// 返回默认最大并发下载任务数。
+fn default_max_concurrent_downloads() -> u8 {
+    1
 }
 
 /// 本地书库存储选项。

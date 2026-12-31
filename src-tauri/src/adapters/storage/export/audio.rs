@@ -1,6 +1,6 @@
 //! 有声导出（音频 ZIP）。
 
-use super::{create_archive, deflated, finish_archive, storage_error, write_entry};
+use super::{create_archive, finish_archive, media_zip_options, storage_error, write_file_entry};
 use crate::domain::error::{AppError, AppResult};
 use std::fs;
 use std::path::Path;
@@ -8,7 +8,7 @@ use std::path::Path;
 /// 有声目录内的播放清单文件名。
 pub(super) const PLAYLIST: &str = "有声目录.m3u8";
 
-/// 将本地有声目录打包为 ZIP。
+/// 将本地有声目录流式打包为 ZIP；MP3 条目采用 `Stored` 直存，避免内存暴涨与无效压缩。
 ///
 /// # 参数
 /// - `target`：ZIP 目标路径。
@@ -18,7 +18,6 @@ pub(super) const PLAYLIST: &str = "有声目录.m3u8";
 /// 目录读取、文件写入或 ZIP 完成失败时返回存储类错误。
 pub(super) fn write(target: &Path, audio_directory: &Path) -> AppResult<()> {
     let mut archive = create_archive(target, "有声导出")?;
-    let options = deflated();
     let entries =
         fs::read_dir(audio_directory).map_err(|error| storage_error("无法读取有声目录", error))?;
     for entry in entries {
@@ -33,13 +32,13 @@ pub(super) fn write(target: &Path, audio_directory: &Path) -> AppResult<()> {
         if !is_packable(&file_name) {
             continue;
         }
-        let bytes =
-            fs::read(entry.path()).map_err(|error| storage_error("无法读取有声文件", error))?;
-        write_entry(
+        let source = entry.path();
+        write_file_entry(
             &mut archive,
             &format!("audio/{file_name}"),
-            options,
-            &bytes,
+            &source,
+            media_zip_options(&source),
+            "无法读取有声文件",
             "有声归档",
         )?;
     }

@@ -1,4 +1,4 @@
-//! Android 设备身份采集。
+//! Android 设备身份采集与特征合并。
 
 use super::call_auth;
 use crate::adapters::sfacg::device::{
@@ -8,17 +8,17 @@ use crate::domain::error::{AppError, AppResult};
 use serde::Deserialize;
 use tauri::Manager;
 
-/// Java 侧采集到的设备特征。
+/// Java 侧采集到的设备特征载荷（供前台插件与后台自动签到 JNI 共用）。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct DeviceProfileResponse {
-    device_id: Option<String>,
-    sdk: Option<u32>,
-    abi: Option<String>,
-    manufacturer: Option<String>,
-    origin_ua: Option<String>,
+pub(super) struct AndroidDeviceProfilePayload {
+    pub(super) device_id: Option<String>,
+    pub(super) sdk: Option<u32>,
+    pub(super) abi: Option<String>,
+    pub(super) manufacturer: Option<String>,
+    pub(super) origin_ua: Option<String>,
     #[serde(rename = "webViewUA")]
-    web_view_ua: Option<String>,
+    pub(super) web_view_ua: Option<String>,
 }
 
 /// 读取或创建平台设备身份，并登记到进程内配置。
@@ -29,14 +29,14 @@ struct DeviceProfileResponse {
 /// # 错误
 /// 插件调用失败、设备编号无效或状态目录无法解析时返回错误。
 pub(crate) async fn initialize_device_identity(app: &tauri::AppHandle) -> AppResult<()> {
-    let profile = call_auth::<DeviceProfileResponse, _>(
+    let profile = call_auth::<AndroidDeviceProfilePayload, _>(
         app,
         "readOrCreateDeviceProfile",
         (),
         "无法读取设备身份",
     )
     .await?;
-    let device = merge_profile(profile)?;
+    let device = merge_device_profile(profile)?;
     let state_path = app
         .path()
         .app_data_dir()
@@ -47,15 +47,20 @@ pub(crate) async fn initialize_device_identity(app: &tauri::AppHandle) -> AppRes
     Ok(())
 }
 
-/// 以平台采集值覆盖随机生成的设备特征，缺失项保留原值。
+/// 以 Java 侧采集值覆盖默认生成的设备特征，空值或缺失项保留默认值。
 ///
 /// # 参数
-/// - `profile`：Java 侧采集到的设备特征。
-fn merge_profile(profile: DeviceProfileResponse) -> AppResult<DeviceProfile> {
+/// - `profile`：Java 侧采集并反序列化的设备特征。
+///
+/// # 错误
+/// `device_id` 缺失或不符合 UUID 格式时返回参数错误。
+pub(super) fn merge_device_profile(
+    profile: AndroidDeviceProfilePayload,
+) -> AppResult<DeviceProfile> {
     let device_id = profile
         .device_id
         .filter(|value| is_valid_uuid(value))
-        .ok_or_else(|| AppError::storage("Android 设备编号无效"))?;
+        .ok_or_else(|| AppError::invalid_input("Android 设备编号无效"))?;
     let mut device = DeviceProfile::generate();
     device.device_id = device_id.to_lowercase();
     if let Some(sdk) = profile.sdk.filter(|value| *value > 0) {

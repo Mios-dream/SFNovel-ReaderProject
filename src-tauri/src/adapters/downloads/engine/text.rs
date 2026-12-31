@@ -1,45 +1,49 @@
 //! 文字小说下载流程。
 //!
-//! 一次任务分成四步：准备目录与作品信息、拉取目录筛出章节、逐章读取并落盘、汇总结果。
-//! 每一步都是 `TextDownload` 上的独立方法，失败语义写在方法文档里。
+//! 一次任务分成四步：准备目录与作品信息、拉取目录筛出章节、逐章读取并批量落盘、汇总结果。
+//! 所有 `.novel-flow.json` 与 `.novel-flow-chapters.json` 写入都在书籍目录级写锁下于阻塞线程池
+//! 内读取合并，避免并发下载同书的不同格式时互相覆盖。
 
 use super::assets::enrich_novel_metadata;
 use super::prepare::{announce_started, format_skipped, prepare_book, BookSetup};
-use super::{finish, JobContext};
-use crate::adapters::downloads::registry;
+use super::JobContext;
 use crate::adapters::downloads::DownloadState;
-use crate::adapters::media::{recognize_vip_chapter, split_inline_images, InlineSegment};
+use crate::adapters::media::{
+    fetch_remote_image, image_extension, recognize_vip_chapter, split_inline_images, InlineSegment,
+};
 use crate::adapters::ocr::relative_book_path;
 use crate::adapters::sfacg::source::SfSource;
 use crate::adapters::storage::{
-    downloaded_text_chapter_ids, read_chapter_store, replace_file,
-    write_book_manifest, write_chapter_store, NativeStorage,
+    downloaded_text_chapter_ids, read_book_manifest, read_chapter_store, replace_file,
+    write_book_manifest, write_chapter_store,
 };
 use crate::application::ports::RemoteGateway;
 use crate::domain::catalog::ChapterVolume;
 use crate::domain::content::TextOrigin;
-use crate::domain::download::JobStatus;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::ids::NovelId;
-use crate::domain::library::{BookManifest, ChapterIndex, StoredChapter};
-use crate::domain::settings::DownloadSettings;
+use crate::domain::library::{ChapterIndex, StoredChapter, WorkMetadata};
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::Manager;
 
-/// 下载正文中的内嵌图片并改写为本地图片协议地址。
+/// 批量落盘章节索引的阈值：首章立即落盘，之后每累计若干章统一合并落盘，降低 $O(N^2)$ 写放大。
+const CHAPTER_FLUSH_BATCH: usize = 5;
+
+/// 下载正文中的内嵌图片并改写为本地图片相对路径。
 ///
-/// 标记解析统一由 `media::split_inline_images` 完成，这里只负责取图、决定扩展名
-/// 与写回 Markdown。任一张图失败都会中止整章，避免落盘一份缺图的正文。
+/// 复用 `media::fetch_remote_image` 与 `media::image_extension` 下载插图：
+/// 遇到风控、会话失效、任务暂停或本地存储故障时立即中止，其余单图不可用错误记录日志并降级为占位文本。
 async fn materialize_chapter_images(
     source: &SfSource,
     directory: &Path,
     novel_id: i64,
     chapter_id: i64,
     content: &str,
+    cancelled: &AtomicBool,
 ) -> AppResult<String> {
     if !content.contains("[img=") {
         return Ok(content.to_string());
@@ -53,6 +57,9 @@ async fn materialize_chapter_images(
     let mut image_index = 0;
 
     for segment in split_inline_images(content) {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(AppError::cancelled("下载已暂停"));
+        }
         let url = match segment {
             InlineSegment::Text(text) => {
                 output.push_str(text);
@@ -62,33 +69,31 @@ async fn materialize_chapter_images(
         };
 
         image_index += 1;
-        let response = source
-            .asset_request(url, &referer, "image/avif,image/webp,image/*,*/*;q=0.8")
-            .send()
-            .await
-            .map_err(|error| AppError::upstream(format!("无法下载章节图片 {image_index}：{error}")))?
-            .error_for_status()
-            .map_err(|error| AppError::upstream(format!("章节图片 {image_index} 下载被拒绝：{error}")))?;
-        let extension = match response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(';').next())
-            .map(str::trim)
-        {
-            Some("image/png") => "png",
-            Some("image/gif") => "gif",
-            Some("image/webp") => "webp",
-            Some("image/avif") => "avif",
-            _ => "jpeg",
+        let image = match fetch_remote_image(source, url, &referer, None).await {
+            Ok(image) => image,
+            Err(error)
+                if error.is_risk_control()
+                    || error.is_unauthenticated()
+                    || error.is_cancelled()
+                    || error.is_storage() =>
+            {
+                return Err(error);
+            }
+            Err(error) => {
+                log_warn!(
+                    "[download] chapter image skipped: chapter_id={chapter_id}, index={image_index}, error={error}"
+                );
+                output.push_str("\n[插图暂时无法加载]\n");
+                continue;
+            }
         };
+        let extension = image_extension(&image.content_type, &image.bytes);
         let file_name = format!("chapter-{chapter_id}-{image_index}.{extension}");
         let target = image_directory.join(&file_name);
-        let payload = response
-            .bytes()
+        let payload = image.bytes;
+        tokio::task::spawn_blocking(move || replace_file(&target, &payload, "章节图片"))
             .await
-            .map_err(|error| AppError::upstream(format!("无法读取章节图片 {image_index}：{error}")))?;
-        replace_file(&target, &payload, "章节图片")?;
+            .map_err(|error| AppError::storage(format!("章节图片写入意外中断：{error}")))??;
         output.push_str(&format!("![章节插图](imgs/{file_name})"));
     }
 
@@ -96,9 +101,6 @@ async fn materialize_chapter_images(
 }
 
 /// 下载 VIP 图片正文并执行 OCR，返回正文和 OCR 源图相对路径。
-///
-/// 取图与识别由 `media::recognize_vip_chapter` 统一实现，这里只负责把它放到
-/// 书籍目录下的 `ocr/` 并换算成相对路径，供章节索引记录。
 async fn resolve_vip_image_content(
     app: &tauri::AppHandle,
     source: &SfSource,
@@ -120,7 +122,7 @@ async fn resolve_vip_image_content(
     Ok((recognized.content, source_relative))
 }
 
-/// 待下载章节的目录信息，替代原先的七元组。
+/// 待下载章节的目录信息。
 struct ChapterPlan {
     chapter_id: i64,
     volume_id: i64,
@@ -198,13 +200,12 @@ enum ChapterRead {
 /// 一次文字下载任务的运行时状态。
 struct TextDownload<'a> {
     context: JobContext<'a>,
-    source: SfSource,
-    storage: NativeStorage,
-    directory: PathBuf,
+    book: BookSetup,
     novel_id: i64,
-    settings: DownloadSettings,
-    manifest: BookManifest,
+    /// 启动时读取的已存章节索引，用于判定章节是否已存在。
     store: ChapterIndex,
+    /// 本轮已下载但尚未批量刷盘的章节缓存。
+    pending: Vec<(String, StoredChapter)>,
     /// 被跳过的章节及原因，任务结束时汇总成提示。
     skipped: Vec<(String, String)>,
 }
@@ -213,66 +214,61 @@ impl<'a> TextDownload<'a> {
     /// 阶段一：连接内容源、准备书籍目录并写入作品基本信息。
     ///
     /// # 错误
-    /// 客户端创建、目录创建或清单写入失败时返回错误；风控同样直接中止。
+    /// 任务已取消、客户端创建、目录创建或清单写入失败时返回错误；风控直接中止。
     async fn prepare(context: JobContext<'a>, novel_id: i64, title: &str) -> AppResult<Self> {
-        let BookSetup {
-            source,
-            storage,
-            settings,
-            directory,
-            manifest,
-        } = prepare_book(context, title).await?;
+        context.ensure_active()?;
+        let book = prepare_book(context, title).await?;
+        let title_owned = title.to_string();
+        let mut novel_meta: WorkMetadata = book
+            .update_manifest(move |manifest| {
+                let metadata = manifest.novel.get_or_insert_with(Default::default);
+                metadata.id = Some(novel_id);
+                metadata.title = Some(title_owned);
+                metadata
+                    .author
+                    .get_or_insert_with(|| "未知作者".to_string());
+                metadata
+                    .description
+                    .get_or_insert_with(|| "暂无简介".to_string());
+                metadata.clone()
+            })
+            .await?;
 
-        let mut manifest = manifest;
-        initialize_metadata(&mut manifest, novel_id, title);
-        write_book_manifest(&directory, &manifest)?;
+        let enriched =
+            enrich_novel_metadata(&book.source, &book.directory, &mut novel_meta, novel_id).await;
+        book.absorb_enrich_failure(enriched)?;
+        book.update_manifest(move |manifest| {
+            manifest.novel = Some(novel_meta);
+        })
+        .await?;
 
-        let mut store = read_chapter_store(&directory)?;
-        store.novel_id = novel_id;
-
-        let mut task = Self {
-            context,
-            source,
-            storage,
-            directory,
-            novel_id,
-            settings,
-            manifest,
-            store,
-            skipped: Vec::new(),
+        let store = {
+            let _guard = book.book_lock.lock().await;
+            let directory = book.directory.clone();
+            tokio::task::spawn_blocking(move || read_chapter_store(&directory))
+                .await
+                .map_err(|error| AppError::storage(format!("读取章节索引意外中断：{error}")))??
         };
-        task.enrich_metadata().await?;
-        announce_started(&context);
-        Ok(task)
-    }
 
-    /// 补全作者与简介；除风控外的失败只降级为默认文案。
-    async fn enrich_metadata(&mut self) -> AppResult<()> {
-        {
-            let Self {
-                source,
-                directory,
-                manifest,
-                novel_id,
-                ..
-            } = self;
-            let metadata = manifest.novel.get_or_insert_with(Default::default);
-            if let Err(error) = enrich_novel_metadata(source, directory, metadata, *novel_id).await
-            {
-                if error.is_risk_control() {
-                    return Err(error);
-                }
-            }
-        }
-        write_book_manifest(&self.directory, &self.manifest)
+        announce_started(&context);
+        Ok(Self {
+            context,
+            book,
+            novel_id,
+            store,
+            pending: Vec::new(),
+            skipped: Vec::new(),
+        })
     }
 
     /// 阶段二：拉取目录，按请求的章节编号生成下载计划。
     ///
     /// # 错误
-    /// 目录请求失败、目录里没有任何匹配章节或索引写入失败时返回错误。
+    /// 任务已取消、目录请求失败或目录里没有任何匹配章节时返回错误。
     async fn plan(&mut self, chapter_ids: &[i64]) -> AppResult<Vec<ChapterPlan>> {
+        self.context.ensure_active()?;
         let catalog = self
+            .book
             .source
             .text_volumes(NovelId::new(self.novel_id)?)
             .await?;
@@ -281,55 +277,65 @@ impl<'a> TextDownload<'a> {
         if plans.is_empty() {
             return Err(AppError::invalid_input("没有可下载的章节"));
         }
-        write_chapter_store(&self.directory, &self.store)?;
-        self.persist_downloaded_ids()?;
         Ok(plans)
     }
 
-    /// 阶段三：逐章读取并落盘，VIP 章节失败时记录并继续。
+    /// 阶段三：逐章读取并批量落盘，已存在章节跳过网络与节流等待。
     ///
-    /// # 错误
-    /// 任务被暂停、触发风控或存储失败时中止；单章可跳过的情况不报错。
+    /// 在暂停、错误或结束前均会刷盘已缓冲的章节，保证断点续传不丢进度。
     async fn download(&mut self, plans: Vec<ChapterPlan>) -> AppResult<()> {
         let total = plans.len();
+        let mut flushed_once = false;
         for (index, plan) in plans.into_iter().enumerate() {
-            if self.context.cancelled.load(Ordering::Relaxed) {
-                return Err(AppError::cancelled("下载已暂停"));
+            if let Err(error) = self.context.ensure_active() {
+                if self.flush_pending().await.unwrap_or(false) {
+                    self.context.emit_library_update();
+                }
+                return Err(error);
             }
-            self.announce_reading(index, total, &plan.chapter_title);
-            if !self.process_chapter(&plan).await? {
+            if !self.needs_fetch(&plan) {
+                self.context
+                    .announce_finished(index, total, &plan.chapter_title, false);
                 continue;
             }
-            self.announce_finished(index, total, &plan.chapter_title);
-            self.wait_between_requests().await;
+            self.context
+                .announce_step(index, total, "正在读取", &plan.chapter_title);
+            let read = match self.read_chapter(&plan).await {
+                Ok(read) => read,
+                Err(error) => {
+                    if self.flush_pending().await.unwrap_or(false) {
+                        self.context.emit_library_update();
+                    }
+                    return Err(error);
+                }
+            };
+            let content = match read {
+                ChapterRead::Ready(content) => content,
+                ChapterRead::Skipped { reason, notice } => {
+                    self.skipped.push((plan.chapter_title.clone(), reason));
+                    self.context.notify(&notice);
+                    continue;
+                }
+            };
+            self.stage_chapter(&plan, content);
+            let should_flush = !flushed_once || self.pending.len() >= CHAPTER_FLUSH_BATCH;
+            if should_flush {
+                self.flush_pending().await?;
+                flushed_once = true;
+            }
+            self.context
+                .announce_finished(index, total, &plan.chapter_title, should_flush);
+            self.context
+                .wait_interval(self.book.settings.request_interval_ms)
+                .await;
+        }
+        if self.flush_pending().await? {
+            self.context.announce(96, "章节索引已保存", true);
         }
         Ok(())
     }
 
-    /// 处理单章，返回是否已计入进度。
-    ///
-    /// 返回 `false` 表示该章被跳过：既不推进进度，也不做节流等待，
-    /// 与改造前的行为保持一致。
-    async fn process_chapter(&mut self, plan: &ChapterPlan) -> AppResult<bool> {
-        if !self.needs_fetch(plan) {
-            return Ok(true);
-        }
-        let content = match self.read_chapter(plan).await? {
-            ChapterRead::Ready(content) => content,
-            ChapterRead::Skipped { reason, notice } => {
-                self.skipped.push((plan.chapter_title.clone(), reason));
-                self.notify(&notice);
-                return Ok(false);
-            }
-        };
-        self.store_chapter(plan, content)?;
-        Ok(true)
-    }
-
     /// 判断该章是否必须重新读取。
-    ///
-    /// 已存在的普通章节直接复用；VIP 章节只有在来源可信且正文非空时才复用，
-    /// 因为历史版本可能只写入了授权提示或占位图。
     fn needs_fetch(&self, plan: &ChapterPlan) -> bool {
         needs_fetch(plan, self.store.chapters.get(&plan.chapter_id.to_string()))
     }
@@ -339,8 +345,9 @@ impl<'a> TextDownload<'a> {
         if plan.is_vip {
             return self.read_vip_chapter(plan).await;
         }
-        let storage = &self.storage;
+        let storage = &self.book.storage;
         let result = self
+            .book
             .source
             .read_chapter_text(
                 self.novel_id,
@@ -350,11 +357,12 @@ impl<'a> TextDownload<'a> {
             )
             .await?;
         let content = materialize_chapter_images(
-            &self.source,
-            &self.directory,
+            &self.book.source,
+            &self.book.directory,
             self.novel_id,
             plan.chapter_id,
             &result.content,
+            self.context.cancelled,
         )
         .await?;
         Ok(ChapterRead::Ready(ChapterContent {
@@ -364,35 +372,48 @@ impl<'a> TextDownload<'a> {
         }))
     }
 
-    /// 读取 VIP 章节：先试 App 直连正文，不行再下图片做 OCR。
+    /// 读取 VIP 章节：优先 App 直连正文（并本地化内嵌图片），否则回退图片 OCR。
     async fn read_vip_chapter(&mut self, plan: &ChapterPlan) -> AppResult<ChapterRead> {
-        let storage = &self.storage;
+        let storage = &self.book.storage;
         let direct = self
+            .book
             .source
             .try_direct_text_chapter(plan.chapter_id, |raw, encrypted| {
                 storage.decode_api_content(raw, encrypted)
             })
             .await;
         match direct {
-            Some(Ok(content)) => Ok(ChapterRead::Ready(ChapterContent {
-                content,
-                content_source: Some(TextOrigin::App.as_str().to_string()),
-                ocr_source_path: None,
-            })),
+            Some(Ok(content)) => {
+                let content = materialize_chapter_images(
+                    &self.book.source,
+                    &self.book.directory,
+                    self.novel_id,
+                    plan.chapter_id,
+                    &content,
+                    self.context.cancelled,
+                )
+                .await?;
+                Ok(ChapterRead::Ready(ChapterContent {
+                    content,
+                    content_source: Some(TextOrigin::App.as_str().to_string()),
+                    ocr_source_path: None,
+                }))
+            }
             Some(Err(error)) if error.is_risk_control() => Err(error),
             Some(Err(error)) => Ok(ChapterRead::Skipped {
                 notice: format!("App 正文不可用，已跳过：{}（{error}）", plan.chapter_title),
                 reason: error.to_string(),
             }),
             None => {
-                self.notify(&format!("正在保存并识别图片正文：{}", plan.chapter_title));
+                self.context
+                    .notify(&format!("正在保存并识别图片正文：{}", plan.chapter_title));
                 let recognized = resolve_vip_image_content(
                     self.context.app,
-                    &self.source,
-                    &self.directory,
+                    &self.book.source,
+                    &self.book.directory,
                     self.novel_id,
                     plan.chapter_id,
-                    self.settings.ocr_process_files_enabled,
+                    self.book.settings.ocr_process_files_enabled,
                 )
                 .await;
                 match recognized {
@@ -414,129 +435,97 @@ impl<'a> TextDownload<'a> {
         }
     }
 
-    /// 写入章节索引与清单，保证重启后可续传。
-    fn store_chapter(&mut self, plan: &ChapterPlan, content: ChapterContent) -> AppResult<()> {
+    /// 将新下载的单章暂存到内存索引与待刷盘队列。
+    fn stage_chapter(&mut self, plan: &ChapterPlan, content: ChapterContent) {
+        let key = plan.chapter_id.to_string();
+        let stored = StoredChapter {
+            id: plan.chapter_id,
+            title: plan.chapter_title.clone(),
+            volume: plan.volume_title.clone(),
+            content: content.content,
+            volume_index: plan.volume_index,
+            chapter_index: plan.chapter_index as i64,
+            content_source: content.content_source,
+            ocr_source_path: content.ocr_source_path,
+        };
+        // 仅用非空占位标记内存已存在，避免双份持有整章正文。
+        let marker = if stored.content.trim().is_empty() {
+            String::new()
+        } else {
+            "1".to_string()
+        };
         self.store.chapters.insert(
-            plan.chapter_id.to_string(),
+            key.clone(),
             StoredChapter {
-                id: plan.chapter_id,
-                title: plan.chapter_title.clone(),
-                volume: plan.volume_title.clone(),
-                content: content.content,
-                volume_index: plan.volume_index,
-                chapter_index: plan.chapter_index as i64,
-                content_source: content.content_source,
-                ocr_source_path: content.ocr_source_path,
+                id: stored.id,
+                title: String::new(),
+                volume: String::new(),
+                content: marker,
+                volume_index: stored.volume_index,
+                chapter_index: stored.chapter_index,
+                content_source: stored.content_source.clone(),
+                ocr_source_path: None,
             },
         );
-        write_chapter_store(&self.directory, &self.store)?;
-        self.persist_downloaded_ids()
+        self.pending.push((key, stored));
     }
 
-    /// 同步清单里的已下载章节集合。
-    fn persist_downloaded_ids(&mut self) -> AppResult<()> {
-        self.manifest.downloaded_text_chapter_ids = Some(downloaded_text_chapter_ids(&self.store));
-        write_book_manifest(&self.directory, &self.manifest)
+    /// 在书籍目录级写锁下把待刷盘章节合并写入 `.novel-flow-chapters.json` 与 `.novel-flow.json`。
+    ///
+    /// 返回本次是否实际执行了落盘。
+    async fn flush_pending(&mut self) -> AppResult<bool> {
+        if self.pending.is_empty() {
+            return Ok(false);
+        }
+        let batch = std::mem::take(&mut self.pending);
+        let _guard = self.book.book_lock.lock().await;
+        let directory = self.book.directory.clone();
+        let novel_id = self.novel_id;
+        tokio::task::spawn_blocking(move || -> AppResult<()> {
+            let mut disk_store = read_chapter_store(&directory)?;
+            disk_store.novel_id = novel_id;
+            for (key, chapter) in batch {
+                disk_store.chapters.insert(key, chapter);
+            }
+            write_chapter_store(&directory, &disk_store)?;
+            let mut manifest = read_book_manifest(&directory)?;
+            manifest.downloaded_text_chapter_ids = Some(downloaded_text_chapter_ids(&disk_store));
+            write_book_manifest(&directory, &manifest)
+        })
+        .await
+        .map_err(|error| AppError::storage(format!("写入章节索引意外中断：{error}")))??;
+        Ok(true)
     }
 
     /// 阶段四：收尾，把跳过的 VIP 章节汇总成一条可读的错误。
     fn into_result(self) -> AppResult<String> {
         if self.skipped.is_empty() {
-            return Ok(self.directory.to_string_lossy().into_owned());
+            return Ok(self.book.directory.to_string_lossy().into_owned());
         }
         Err(AppError::upstream(format_skipped(&self.skipped, "VIP 章节")))
     }
-
-    /// 推送"正在读取"进度。
-    fn announce_reading(&self, index: usize, total: usize, chapter_title: &str) {
-        let JobContext {
-            app, state, job_id, ..
-        } = self.context;
-        registry::update(state, job_id, |job| {
-            job.status = JobStatus::Downloading;
-            job.progress = ((index * 96) / total) as u8;
-            job.message = format!("正在读取：{chapter_title}");
-        });
-        registry::emit_job(app, state, job_id);
-    }
-
-    /// 推送单章完成进度。
-    fn announce_finished(&self, index: usize, total: usize, chapter_title: &str) {
-        let JobContext {
-            app, state, job_id, ..
-        } = self.context;
-        registry::update(state, job_id, |job| {
-            job.progress = 2 + (((index + 1) * 94) / total) as u8;
-            job.message = format!("已完成：{chapter_title}");
-        });
-        registry::emit_job(app, state, job_id);
-        registry::emit_library(app, state, job_id);
-    }
-
-    /// 只更新提示文案，不改状态与进度。
-    fn notify(&self, message: &str) {
-        let JobContext {
-            app, state, job_id, ..
-        } = self.context;
-        registry::update(state, job_id, |job| job.message = message.to_string());
-        registry::emit_job(app, state, job_id);
-    }
-
-    /// 按设置的最小间隔等待，避免触发上游限流。
-    async fn wait_between_requests(&self) {
-        tokio::time::sleep(std::time::Duration::from_millis(
-            self.settings.request_interval_ms,
-        ))
-        .await;
-    }
 }
 
-/// 写入作品基本信息，避免目录页缺失时书库条目没有标题。
-fn initialize_metadata(manifest: &mut BookManifest, novel_id: i64, title: &str) {
-    let metadata = manifest.novel.get_or_insert_with(Default::default);
-    metadata.id = Some(novel_id);
-    metadata.title = Some(title.to_string());
-    metadata
-        .author
-        .get_or_insert_with(|| "未知作者".to_string());
-    metadata
-        .description
-        .get_or_insert_with(|| "暂无简介".to_string());
-}
-
-/// 执行文字下载任务并发布最终状态。
+/// 执行文字下载任务并返回最终结果（由调度层统一收尾）。
 pub(super) async fn run(
     app: tauri::AppHandle,
     job_id: String,
+    run_id: u64,
     novel_id: i64,
     title: String,
     chapter_ids: Vec<i64>,
     cancelled: Arc<AtomicBool>,
-) {
+) -> AppResult<String> {
     let state = app.state::<DownloadState>();
     let context = JobContext {
         app: &app,
         state: state.inner(),
         job_id: &job_id,
+        run_id,
         cancelled: cancelled.as_ref(),
     };
-    let result = run_inner(&context, novel_id, &title, &chapter_ids).await;
-    finish(&context, result, "文本章节下载完成", false);
-}
-
-/// 同一本小说的下载串行执行，避免两个任务同时写同一份章节索引。
-async fn run_inner(
-    context: &JobContext<'_>,
-    novel_id: i64,
-    title: &str,
-    chapter_ids: &[i64],
-) -> AppResult<String> {
-    let context = *context;
-    let lock = registry::text_lock(context.state, novel_id)?;
-    let _guard = lock.lock().await;
-
-    let mut task = TextDownload::prepare(context, novel_id, title).await?;
-    let plans = task.plan(chapter_ids).await?;
+    let mut task = TextDownload::prepare(context, novel_id, &title).await?;
+    let plans = task.plan(&chapter_ids).await?;
     task.download(plans).await?;
     task.into_result()
 }

@@ -40,7 +40,7 @@ pub(crate) struct SearchNovel {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bookshelf_type: Option<String>,
     /// 漫画来源目录标识。
-    #[serde(rename = "sourcePath", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) source_path: Option<String>,
     /// 作品简介。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +86,7 @@ pub(crate) struct DiscoverCategory {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DiscoverFeed {
     /// 首页主推作品。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) featured: Option<SearchNovel>,
     /// 本周热门排行。
     pub(crate) ranking: Vec<SearchNovel>,
@@ -231,7 +232,7 @@ pub(crate) struct NovelDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) allow_download: Option<bool>,
     /// 来源路径；用于作品识别和本地记录。
-    #[serde(rename = "sourcePath", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) source_path: Option<String>,
 }
 
@@ -442,6 +443,7 @@ pub(crate) struct ComicChapterSummary {
     /// 该章节是否已经下载到本地。
     pub(crate) downloaded: bool,
     /// 章节预览图地址；上游没有 `chapCover` 时为 `None`。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cover: Option<String>,
 }
 

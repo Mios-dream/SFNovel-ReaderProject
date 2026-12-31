@@ -1,8 +1,7 @@
 //! 已下载书籍的 EPUB、Markdown、TXT、有声和漫画导出。
 //!
-//! 入口 [`export`] 只负责定位书籍、收集内容与解析目标路径；每种格式的写出由同目录下的
-//! 子模块独立实现，互不共享状态。打包与错误归类的公共动作收敛在本模块的
-//! [`create_archive`] / [`write_entry`] / [`finish_archive`] / [`storage_error`]。
+//! 入口 [`export`] 只负责解析格式、将读取与打包卸载到阻塞线程池，并保证桌面端
+//! 导出通过同目录临时文件原子替换目标；每种格式的写出由同目录下的子模块独立实现。
 
 mod audio;
 mod comic;
@@ -10,9 +9,9 @@ mod epub;
 mod markdown;
 mod txt;
 
+use super::atomic::{commit, ensure_parent_dir, temporary_path};
 use super::book::{read_book_manifest, read_chapter_store, read_comic_chapters};
 use super::paths::local_book_directory;
-use super::settings;
 use crate::domain::content::normalize_chapter_text;
 use crate::domain::error::{AppError, AppResult};
 use crate::domain::library::{ExportFile, LibraryComicChapter, StoredChapter};
@@ -35,6 +34,9 @@ enum ExportFormat {
 
 impl ExportFormat {
     /// 解析前端传入的格式标识。
+    ///
+    /// # 参数
+    /// - `value`：格式名称，例如 `epub`、`markdown`、`txt`、`audio`、`comic`。
     fn parse(value: &str) -> Option<Self> {
         match value {
             "epub" => Some(Self::Epub),
@@ -56,6 +58,9 @@ impl ExportFormat {
     }
 
     /// 建议的导出文件名。
+    ///
+    /// # 参数
+    /// - `name`：本地书籍名称。
     fn file_name(self, name: &str) -> String {
         match self {
             Self::Epub => format!("{name}.epub"),
@@ -66,6 +71,10 @@ impl ExportFormat {
     }
 
     /// 按格式写出文件。
+    ///
+    /// # 参数
+    /// - `target`：写出目标路径（通常为同目录或缓存临时文件）。
+    /// - `data`：已收集的书籍导出数据。
     fn write(self, target: &Path, data: &ExportData) -> AppResult<()> {
         match self {
             Self::Epub => epub::write(target, data),
@@ -105,10 +114,78 @@ impl ExportData {
     }
 }
 
+/// 正文按 Markdown 图片语法 `![alt](reference)` 切分后的片段。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MarkdownSegment<'a> {
+    /// 普通文本（含未闭合或格式无效的标记，绝不静默丢弃）。
+    Text(&'a str),
+    /// 合法的单行 Markdown 图片标记。
+    Image { alt: &'a str, reference: &'a str },
+}
+
+/// 解析正文中所有的单行 Markdown 图片标记 `![alt](reference)`。
+///
+/// 约束：`alt` 中不允许出现 `]` 或换行符，`reference` 中不允许出现 `)` 或换行符；
+/// 任何格式不完整的片段均保留为 [`MarkdownSegment::Text`]，避免误吞后续正文。
+///
+/// # 参数
+/// - `input`：待解析的章节正文或单行文本。
+pub(super) fn split_markdown_images(input: &str) -> Vec<MarkdownSegment<'_>> {
+    let mut segments = Vec::new();
+    let mut cursor = 0;
+
+    while let Some(offset) = input[cursor..].find("![") {
+        let start = cursor + offset;
+        if start > cursor {
+            segments.push(MarkdownSegment::Text(&input[cursor..start]));
+        }
+        if let Some((alt, reference, next)) = parse_markdown_image_at(input, start) {
+            segments.push(MarkdownSegment::Image { alt, reference });
+            cursor = next;
+        } else {
+            segments.push(MarkdownSegment::Text(&input[start..start + 2]));
+            cursor = start + 2;
+        }
+    }
+
+    if cursor < input.len() {
+        segments.push(MarkdownSegment::Text(&input[cursor..]));
+    }
+    segments
+}
+
+/// 尝试解析从 `start`（指向 `![`）开始的单个 Markdown 图片标记。
+fn parse_markdown_image_at(input: &str, start: usize) -> Option<(&str, &str, usize)> {
+    let after = &input[start + 2..];
+    let alt_stop = after.find([']', '\n', '\r'])?;
+    if !after[alt_stop..].starts_with("](") {
+        return None;
+    }
+    let alt = &after[..alt_stop];
+    let ref_start = alt_stop + 2;
+    let ref_tail = &after[ref_start..];
+    let ref_stop = ref_tail.find([')', '\n', '\r'])?;
+    if !ref_tail[ref_stop..].starts_with(')') {
+        return None;
+    }
+    let reference = &ref_tail[..ref_stop];
+    let next = start + 2 + ref_start + ref_stop + 1;
+    Some((alt, reference, next))
+}
+
 /// 将本地书籍导出为 EPUB、Markdown、TXT、音频包或漫画包。
 ///
-/// `output_path` 可以是绝对路径，也可以是 Android 的 `content://` URI。
-/// 导出成功后返回渲染进程可引用的地址与建议文件名。
+/// `output_path` 可以是桌面绝对路径，也可以是 Android 的 `content://` URI。
+/// 读取与打包全部在阻塞线程池执行；桌面导出先写入同目录临时文件，完成后再原子替换。
+///
+/// # 参数
+/// - `app`：Tauri 应用句柄。
+/// - `name`：本地书籍目录名。
+/// - `format`：目标格式标识。
+/// - `output_path`：目标文件路径或 `content://` URI。
+///
+/// # 错误
+/// 格式不支持、书籍内容缺失、路径无效或写入失败时返回存储类错误。
 pub(crate) async fn export(
     app: &tauri::AppHandle,
     name: &str,
@@ -117,26 +194,97 @@ pub(crate) async fn export(
 ) -> AppResult<ExportFile> {
     let format =
         ExportFormat::parse(format).ok_or_else(|| AppError::storage("不支持的导出格式"))?;
-    let data = load_export_data(app, name, format)?;
-    let requested_path = output_path.trim();
+    let trimmed_name = name.trim().to_string();
+    let requested_path = output_path.trim().to_string();
     let is_document_uri = requested_path.starts_with("content://");
-    let target = resolve_target(app, requested_path, format, is_document_uri)?;
-    let written = format.write(&target, &data);
-    // content:// 目标先写应用缓存再复制；两条失败路径都要删掉临时文件。
-    let result = match written {
-        Ok(()) if is_document_uri => {
-            settings::android_write_export(app, &target, requested_path).await
-        }
-        other => other,
-    };
+
     if is_document_uri {
-        let _ = fs::remove_file(&target);
+        let temp_target = export_temp_path(app, format.extension())?;
+        let app_clone = app.clone();
+        let name_clone = trimmed_name.clone();
+        let temp_for_write = temp_target.clone();
+        let written = tokio::task::spawn_blocking(move || -> AppResult<()> {
+            let data = load_export_data(&app_clone, &name_clone, format)?;
+            format.write(&temp_for_write, &data)
+        })
+        .await
+        .map_err(|error| storage_error("导出任务意外中断", error))
+        .and_then(|inner| inner);
+
+        let result = match written {
+            Ok(()) => android_write_export(app, &temp_target, &requested_path).await,
+            Err(error) => Err(error),
+        };
+        let _ = fs::remove_file(&temp_target);
+        result?;
+    } else {
+        let target = PathBuf::from(&requested_path);
+        if !has_expected_extension(&target, format.extension()) {
+            return Err(AppError::storage(format!(
+                "导出文件必须使用 .{} 扩展名",
+                format.extension()
+            )));
+        }
+        let app_clone = app.clone();
+        let name_clone = trimmed_name.clone();
+        tokio::task::spawn_blocking(move || -> AppResult<()> {
+            let data = load_export_data(&app_clone, &name_clone, format)?;
+            ensure_parent_dir(&target, "导出文件")?;
+            let temp = temporary_path(&target);
+            if let Err(error) = format.write(&temp, &data) {
+                let _ = fs::remove_file(&temp);
+                return Err(error);
+            }
+            commit(&temp, &target, "导出文件")
+        })
+        .await
+        .map_err(|error| storage_error("导出任务意外中断", error))??;
     }
-    result?;
+
     Ok(ExportFile {
-        href: requested_path.to_string(),
-        file_name: format.file_name(name),
+        href: requested_path,
+        file_name: format.file_name(&trimmed_name),
     })
+}
+
+/// 创建唯一导出临时文件路径（供 Android `content://` 导出中转）。
+///
+/// 临时文件必须落在应用缓存目录：Android 13 以下的 `std::env::temp_dir` 返回
+/// `/data/local/tmp`，应用进程无写权限，会直接以 `Permission denied` 失败。
+///
+/// # 参数
+/// - `app`：Tauri 应用句柄。
+/// - `extension`：临时文件扩展名。
+fn export_temp_path(app: &tauri::AppHandle, extension: &str) -> AppResult<PathBuf> {
+    use tauri::Manager;
+    let directory = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| AppError::storage(format!("无法解析导出临时目录：{error}")))?;
+    fs::create_dir_all(&directory)
+        .map_err(|error| AppError::storage(format!("无法创建导出临时目录：{error}")))?;
+    Ok(directory.join(format!(
+        ".sf-export-{}.{}",
+        uuid::Uuid::new_v4(),
+        extension
+    )))
+}
+
+/// 把临时导出文件写入 Android `content://` 目标。
+///
+/// # 参数
+/// - `app`：Tauri 应用句柄。
+/// - `source`：已完成写入的本地临时文件。
+/// - `uri`：Android 文档提供器返回的目标 URI。
+async fn android_write_export(
+    _app: &tauri::AppHandle,
+    _source: &Path,
+    _uri: &str,
+) -> AppResult<()> {
+    #[cfg(target_os = "android")]
+    return crate::adapters::platform::android::write_export_to_uri(_app, _source, _uri).await;
+    #[cfg(not(target_os = "android"))]
+    Err(AppError::storage("当前平台不支持 content:// 导出位置"))
 }
 
 /// 读取书籍清单与章节内容，按格式补齐所需的元数据。
@@ -180,26 +328,6 @@ fn load_export_data(
     Ok(data)
 }
 
-/// 解析导出目标路径，并校验扩展名。
-fn resolve_target(
-    app: &tauri::AppHandle,
-    requested_path: &str,
-    format: ExportFormat,
-    is_document_uri: bool,
-) -> AppResult<PathBuf> {
-    if is_document_uri {
-        return settings::export_temp_path(app, format.extension());
-    }
-    let target = PathBuf::from(requested_path);
-    if !has_expected_extension(&target, format.extension()) {
-        return Err(AppError::storage(format!(
-            "导出文件必须使用 .{} 扩展名",
-            format.extension()
-        )));
-    }
-    Ok(target)
-}
-
 /// 判断路径是否为绝对路径且扩展名符合要求。
 fn has_expected_extension(path: &Path, expected: &str) -> bool {
     path.is_absolute()
@@ -224,18 +352,10 @@ fn local_image_references(chapters: &[StoredChapter]) -> Vec<String> {
     let mut references = Vec::new();
     let mut seen = HashSet::new();
     for chapter in chapters {
-        let mut rest = chapter.content.as_str();
-        while let Some(start) = rest.find("![") {
-            rest = &rest[start + 2..];
-            let Some(label_end) = rest.find("](") else {
-                break;
+        for segment in split_markdown_images(&chapter.content) {
+            let MarkdownSegment::Image { reference, .. } = segment else {
+                continue;
             };
-            let path_start = label_end + 2;
-            let Some(path_len) = rest[path_start..].find(')') else {
-                break;
-            };
-            let reference = &rest[path_start..path_start + path_len];
-            rest = &rest[path_start + path_len + 1..];
             let Some(relative) = normalize_local_image(reference) else {
                 continue;
             };
@@ -248,7 +368,10 @@ fn local_image_references(chapters: &[StoredChapter]) -> Vec<String> {
 }
 
 /// 校验图片地址只指向书籍 `imgs/` 目录内的普通相对路径。
-fn normalize_local_image(reference: &str) -> Option<String> {
+///
+/// # 参数
+/// - `reference`：Markdown 语法里的图片引用路径。
+pub(super) fn normalize_local_image(reference: &str) -> Option<String> {
     let normalized = reference.trim().replace('\\', "/");
     let rest = normalized.strip_prefix("imgs/")?;
     if rest.is_empty()
@@ -261,19 +384,22 @@ fn normalize_local_image(reference: &str) -> Option<String> {
     Some(normalized)
 }
 
-/// 读取正文实际引用的本地插图，磁盘上缺失的文件会被跳过。
-fn read_local_images(data: &ExportData) -> AppResult<Vec<(String, Vec<u8>)>> {
-    let mut images = Vec::new();
+/// 收集正文实际引用且在磁盘上存在的本地插图路径，供后续流式打包。
+///
+/// # 参数
+/// - `data`：导出书籍内容。
+fn local_image_files(data: &ExportData) -> Vec<(String, PathBuf)> {
+    let mut files = Vec::new();
     for relative in local_image_references(&data.chapters) {
-        let file_name = relative.strip_prefix("imgs/").expect("本地插图路径已校验");
-        let path = data.image_directory.join(file_name);
-        if !path.is_file() {
+        let Some(file_name) = relative.strip_prefix("imgs/") else {
             continue;
+        };
+        let path = data.image_directory.join(file_name);
+        if path.is_file() {
+            files.push((relative, path));
         }
-        let bytes = fs::read(&path).map_err(|error| storage_error("无法读取章节插图", error))?;
-        images.push((relative, bytes));
     }
-    Ok(images)
+    files
 }
 
 /// 把文件系统与打包错误统一归类为存储类错误。
@@ -281,9 +407,28 @@ fn storage_error(action: impl std::fmt::Display, error: impl std::fmt::Display) 
     AppError::storage(format!("{action}：{error}"))
 }
 
-/// ZIP 条目默认使用的压缩方式。
+/// ZIP 条目默认使用的 DEFLATE 压缩选项。
 fn deflated() -> SimpleFileOptions {
     SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)
+}
+
+/// 为已压缩的常见音图媒体选择 `Stored` 模式，避免徒耗 CPU 重复压缩。
+///
+/// # 参数
+/// - `path`：待写入 ZIP 的文件路径。
+fn media_zip_options(path: &Path) -> SimpleFileOptions {
+    let already_compressed = matches!(
+        path.extension()
+            .and_then(|value| value.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("mp3" | "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif")
+    );
+    if already_compressed {
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)
+    } else {
+        deflated()
+    }
 }
 
 /// 创建导出 ZIP 并返回写入器。
@@ -297,7 +442,7 @@ fn create_archive(target: &Path, label: &str) -> AppResult<ZipWriter<File>> {
     Ok(ZipWriter::new(file))
 }
 
-/// 写入一个完整的 ZIP 条目。
+/// 写入一个内存字节切片作为 ZIP 条目。
 ///
 /// # 参数
 /// - `archive`：目标 ZIP 写入器。
@@ -320,12 +465,39 @@ fn write_entry(
         .map_err(|error| storage_error(format!("无法写入{label}"), error))
 }
 
+/// 以流式复制方式把本地文件直接写入 ZIP 条目，避免大文件整份载入内存。
+///
+/// # 参数
+/// - `archive`：目标 ZIP 写入器。
+/// - `name`：包内路径。
+/// - `source`：本地源文件路径。
+/// - `options`：压缩方式。
+/// - `read_action`：打开源文件失败时的错误动作描述。
+/// - `label`：写入 ZIP 失败时的条目描述。
+fn write_file_entry(
+    archive: &mut ZipWriter<File>,
+    name: &str,
+    source: &Path,
+    options: SimpleFileOptions,
+    read_action: &str,
+    label: &str,
+) -> AppResult<()> {
+    let mut input = File::open(source).map_err(|error| storage_error(read_action, error))?;
+    archive
+        .start_file(name, options)
+        .map_err(|error| storage_error(format!("无法创建{label}条目"), error))?;
+    std::io::copy(&mut input, archive)
+        .map_err(|error| storage_error(format!("无法写入{label}"), error))?;
+    Ok(())
+}
+
 /// 结束打包并落盘全部条目。
 fn finish_archive(archive: ZipWriter<File>, label: &str) -> AppResult<()> {
-    archive
+    let file = archive
         .finish()
-        .map(|_| ())
-        .map_err(|error| storage_error(format!("无法完成{label}"), error))
+        .map_err(|error| storage_error(format!("无法完成{label}"), error))?;
+    file.sync_all()
+        .map_err(|error| storage_error(format!("无法刷新{label}"), error))
 }
 
 #[cfg(test)]
@@ -476,6 +648,46 @@ mod tests {
             !has_expected_extension(Path::new("book.zip"), "zip"),
             "相对路径不应通过校验"
         );
+    }
+
+    #[test]
+    fn split_markdown_images_handles_valid_and_malformed_syntax() {
+        let valid = split_markdown_images("前文![插图](imgs/1.png)后文");
+        assert_eq!(
+            valid,
+            vec![
+                MarkdownSegment::Text("前文"),
+                MarkdownSegment::Image {
+                    alt: "插图",
+                    reference: "imgs/1.png",
+                },
+                MarkdownSegment::Text("后文"),
+            ]
+        );
+
+        // alt 内含 ] 或换行，或 ref 内含换行/缺少 )，都应保留原文且不吞并后文。
+        for malformed in [
+            "![未闭合正文",
+            "![a] 正文 (b)",
+            "![跨行\n说明](imgs/1.png)",
+            "![说明](imgs/1.png\n后文)",
+        ] {
+            let segments = split_markdown_images(malformed);
+            assert!(
+                !segments
+                    .iter()
+                    .any(|segment| matches!(segment, MarkdownSegment::Image { .. })),
+                "畸形标记 {malformed:?} 不应解析为图片"
+            );
+            let rebuilt: String = segments
+                .iter()
+                .map(|segment| match segment {
+                    MarkdownSegment::Text(text) => *text,
+                    MarkdownSegment::Image { alt, .. } => *alt,
+                })
+                .collect();
+            assert_eq!(rebuilt, malformed, "畸形标记不得丢失任何正文");
+        }
     }
 
     #[test]
