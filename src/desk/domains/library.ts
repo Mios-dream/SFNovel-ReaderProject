@@ -1,3 +1,9 @@
+/**
+ * 本地书库与离线阅读状态域。
+ *
+ * 管理已下载书库列表、单本本地详情、文字/漫画/有声本地读取、导出与删除；
+ * 所有异步读取均通过递增请求序号淘汰过期响应，避免跨书切换时串书。
+ */
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { onMounted, ref } from "vue";
@@ -11,8 +17,25 @@ import type {
   MediaType,
   Novel,
 } from "../../types";
+import { readingProgressKey, removeReadingProgress } from "../../utils/cache";
 import { localAssetSource, nativeErrorMessage } from "../../utils/native";
 import type { Notify } from "../../composables/useToast";
+
+/** 将本地书籍详情里的封面、音频和漫画封面路径转换为 WebView 可访问地址。 */
+function hydrateLocalBookAssets(bookDetail: LocalBookDetail) {
+  for (const media of [bookDetail.novel, bookDetail.audio, bookDetail.comic]) {
+    if (media) media.cover = localAssetSource(media.cover);
+  }
+  bookDetail.epubHref = localAssetSource(bookDetail.epubHref);
+  bookDetail.audioTracks = bookDetail.audioTracks.map((track) => ({
+    ...track,
+    href: localAssetSource(track.href) || "",
+  }));
+  bookDetail.comicChapters = (bookDetail.comicChapters || []).map((chapter) => ({
+    ...chapter,
+    cover: localAssetSource(chapter.cover),
+  }));
+}
 
 /**
  * 将本地清单重建为详情页使用的作品对象。
@@ -62,6 +85,8 @@ export function createLibraryDesk({ notify }: LibraryDeskOptions) {
   const books = ref<Book[]>([]);
   const libraryManaging = ref(false);
   const confirmBook = ref<Book>();
+  /** 正在执行删除本地书籍，用于禁用确认弹窗的重复点击与中途关闭。 */
+  const deletingBook = ref(false);
   const localBook = ref<LocalBookDetail>();
   const localChapter = ref<LocalChapterContent>();
   const localComicChapter = ref<LocalComicChapter>();
@@ -69,47 +94,44 @@ export function createLibraryDesk({ notify }: LibraryDeskOptions) {
   const exportingFormat = ref<ExportFormat>();
   const openingDownloadDirectory = ref(false);
   let libraryAssetVersion = 0;
+  let libraryRequestId = 0;
+  let localBookRequestId = 0;
+  let chapterRequestId = 0;
 
+  /** 重新扫描本地书库列表；并发刷新时只采纳最后一次结果。 */
   async function refreshLibrary() {
+    const requestId = ++libraryRequestId;
     try {
       const listed = await invoke<Book[]>("list_local_library");
+      if (requestId !== libraryRequestId) return;
       libraryAssetVersion += 1;
       books.value = listed.map((book) => ({
         ...book,
         cover: localAssetSource(book.cover, libraryAssetVersion),
       }));
     } catch (error) {
+      if (requestId !== libraryRequestId) return;
       // 空书库是成功返回空数组，走到这里说明目录不可读，必须让用户知道。
       notify(nativeErrorMessage(error, "读取本地书库失败"), "error");
     }
   }
 
+  /** 刷新当前已打开的本地书籍详情；切书或删除后自动丢弃过期响应。 */
   async function refreshLocalBook() {
     const name = localBook.value?.name;
     if (!name) return;
+    const requestId = ++localBookRequestId;
     try {
       const bookDetail = await invoke<LocalBookDetail>("get_local_book", {
         name,
       });
-      if (localBook.value?.name !== name) return;
-      for (const media of [
-        bookDetail.novel,
-        bookDetail.audio,
-        bookDetail.comic,
-      ]) {
-        if (media) media.cover = localAssetSource(media.cover);
+      if (
+        requestId !== localBookRequestId ||
+        localBook.value?.name !== name
+      ) {
+        return;
       }
-      bookDetail.epubHref = localAssetSource(bookDetail.epubHref);
-      bookDetail.audioTracks = bookDetail.audioTracks.map((track) => ({
-        ...track,
-        href: localAssetSource(track.href) || "",
-      }));
-      bookDetail.comicChapters = (bookDetail.comicChapters || []).map(
-        (chapter) => ({
-          ...chapter,
-          cover: localAssetSource(chapter.cover),
-        }),
-      );
+      hydrateLocalBookAssets(bookDetail);
       localBook.value = bookDetail;
     } catch {
       // A content checkpoint may be read while the native task is writing it.
@@ -152,88 +174,142 @@ export function createLibraryDesk({ notify }: LibraryDeskOptions) {
     }
   }
 
+  /** 在书库管理态下弹出删除确认框；删除进行中忽略点击。 */
   function deleteBook(book: Book) {
-    if (libraryManaging.value) confirmBook.value = book;
+    if (libraryManaging.value && !deletingBook.value) confirmBook.value = book;
   }
 
+  /**
+   * 确认删除当前选中的本地书籍。
+   *
+   * 成功后同步移除本地阅读进度缓存；若被删书籍正是当前打开的本地书，
+   * 同时清空其详情与已加载章节并作废在途读取请求。
+   */
   async function confirmDeleteBook() {
     const book = confirmBook.value;
-    if (!book) return;
+    if (!book || deletingBook.value) return;
+    deletingBook.value = true;
     try {
       await invoke<void>("delete_local_book", { name: book.name });
       books.value = books.value.filter((item) => item.name !== book.name);
+      removeReadingProgress(readingProgressKey("local", book.name));
+      removeReadingProgress(readingProgressKey("local", `audio:${book.name}`));
+      removeReadingProgress(readingProgressKey("local", `comic:${book.name}`));
+      if (localBook.value?.name === book.name) {
+        localBookRequestId += 1;
+        chapterRequestId += 1;
+        localBook.value = undefined;
+        localChapter.value = undefined;
+        localComicChapter.value = undefined;
+        localAudioTrackIndex.value = 0;
+      }
       notify(`已删除《${book.name}》本地内容`);
     } catch (error) {
       notify(nativeErrorMessage(error, "删除本地内容失败"), "error");
+    } finally {
+      deletingBook.value = false;
+      confirmBook.value = undefined;
     }
-    confirmBook.value = undefined;
   }
 
+  /**
+   * 加载指定目录名的本地书籍详情。
+   *
+   * @param name 本地书库目录名。
+   * @returns 加载完成的详情；失败或已被更新请求取代时返回 `undefined`。
+   */
   async function loadLocalBook(name: string) {
+    const requestId = ++localBookRequestId;
     try {
       const bookDetail = await invoke<LocalBookDetail>("get_local_book", {
         name,
       });
-      for (const media of [
-        bookDetail.novel,
-        bookDetail.audio,
-        bookDetail.comic,
-      ]) {
-        if (media) media.cover = localAssetSource(media.cover);
-      }
-      bookDetail.epubHref = localAssetSource(bookDetail.epubHref);
-      bookDetail.audioTracks = bookDetail.audioTracks.map((track) => ({
-        ...track,
-        href: localAssetSource(track.href) || "",
-      }));
-      bookDetail.comicChapters = (bookDetail.comicChapters || []).map(
-        (chapter) => ({
-          ...chapter,
-          cover: localAssetSource(chapter.cover),
-        }),
-      );
+      if (requestId !== localBookRequestId) return undefined;
+      hydrateLocalBookAssets(bookDetail);
       localBook.value = bookDetail;
       return bookDetail;
     } catch (error) {
+      if (requestId !== localBookRequestId) return undefined;
       notify(nativeErrorMessage(error, "无法读取本地书籍详情"), "error");
       return undefined;
     }
   }
 
+  /**
+   * 读取当前本地书籍的漫画章节；核对请求序号与所属书名以防止跨书覆写。
+   *
+   * @param chapterId 目标漫画章节编号。
+   * @returns 加载完成的漫画章节；失败或过期时返回 `undefined`。
+   */
   async function openLocalComicChapter(chapterId: number) {
     const book = localBook.value;
-    if (!book) return;
+    if (!book) return undefined;
+    const bookName = book.name;
+    const requestId = ++chapterRequestId;
     try {
       const chapter = await invoke<LocalComicChapter>(
         "get_local_comic_chapter",
         {
-          name: book.name,
+          name: bookName,
           chapterId,
         },
       );
+      if (
+        requestId !== chapterRequestId ||
+        localBook.value?.name !== bookName
+      ) {
+        return undefined;
+      }
       chapter.pages = chapter.pages.map((page) => localAssetSource(page) || "");
       localChapter.value = undefined;
       localComicChapter.value = chapter;
       return chapter;
     } catch (error) {
-      notify(nativeErrorMessage(error, "无法读取本地漫画章节"), "error");
+      if (
+        requestId === chapterRequestId &&
+        localBook.value?.name === bookName
+      ) {
+        notify(nativeErrorMessage(error, "无法读取本地漫画章节"), "error");
+      }
+      return undefined;
     }
   }
 
+  /**
+   * 读取当前本地书籍的文字章节；核对请求序号与所属书名以防止跨书覆写。
+   *
+   * @param chapterId 目标文字章节编号。
+   * @param silent 为 `true` 时失败不弹提示。
+   * @returns 加载完成的章节正文；失败或过期时返回 `undefined`。
+   */
   async function openLocalChapter(chapterId: number, silent = false) {
     const book = localBook.value;
-    if (!book) return;
+    if (!book) return undefined;
+    const bookName = book.name;
+    const requestId = ++chapterRequestId;
     try {
-      const chapter = await invoke<LocalChapterContent>(
-        "get_local_chapter",
-        { name: book.name, chapterId },
-      );
+      const chapter = await invoke<LocalChapterContent>("get_local_chapter", {
+        name: bookName,
+        chapterId,
+      });
+      if (
+        requestId !== chapterRequestId ||
+        localBook.value?.name !== bookName
+      ) {
+        return undefined;
+      }
       localComicChapter.value = undefined;
       localChapter.value = chapter;
       return chapter;
     } catch (error) {
-      if (!silent)
+      if (
+        requestId === chapterRequestId &&
+        localBook.value?.name === bookName &&
+        !silent
+      ) {
         notify(nativeErrorMessage(error, "无法读取本地章节"), "error");
+      }
+      return undefined;
     }
   }
 
@@ -265,9 +341,10 @@ export function createLibraryDesk({ notify }: LibraryDeskOptions) {
     );
   }
 
+  /** 导出当前本地书籍为指定格式；已有导出任务进行中时忽略重入。 */
   async function exportBook(format: ExportFormat) {
     const book = localBook.value;
-    if (!book) return;
+    if (!book || exportingFormat.value) return;
     exportingFormat.value = format;
     try {
       const extension =
@@ -311,6 +388,7 @@ export function createLibraryDesk({ notify }: LibraryDeskOptions) {
     books,
     libraryManaging,
     confirmBook,
+    deletingBook,
     localBook,
     localChapter,
     localComicChapter,

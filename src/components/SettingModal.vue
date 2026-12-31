@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/**
+ * 应用设置弹窗：编辑下载、字典、桌面/移动端与更新配置，仅在点击保存时提交。
+ */
 import {
   BatteryCharging,
   BookOpenText,
@@ -13,8 +16,9 @@ import {
   Trash2,
   X,
 } from "@lucide/vue";
-import { computed, reactive, ref, watch } from "vue";
+import { computed, reactive, ref, useId, watch } from "vue";
 import type { BackgroundPending, UpdateStatus } from "../desk";
+import { createDefaultSettings } from "../desk/domains/settings";
 import type { AppSettings, BackgroundPermissions } from "../types";
 import {
   clearAllCaches,
@@ -47,41 +51,19 @@ const emit = defineEmits<{
   updateDictionary: [chapterId: number];
   checkUpdate: [];
   showUpdate: [];
-  openReleases: [];
   openAppSettings: [];
   requestBatteryOptimization: [];
   requestNotificationPermission: [];
 }>();
 
-// 保存进行中不关闭，避免设置已提交却仍留在页面上。
+const titleId = useId();
+
+/** 保存进行中禁止关闭，避免已提交状态与弹窗显示不一致。 */
 function close() {
   if (!props.saving) emit("close");
 }
 
-const defaultSettings: AppSettings = {
-  download: {
-    requestIntervalMs: 500,
-    maxConcurrentDownloads: 1,
-    ocrProcessFilesEnabled: false,
-  },
-  storage: {
-    useExternalStorage: false,
-  },
-  desktop: {
-    closeToTray: true,
-    autostart: false,
-  },
-  signin: {
-    autoSigninEnabled: false,
-  },
-  updates: {
-    autoCheck: true,
-  },
-  display: {
-    peakRefreshRate: true,
-  },
-};
-
+/** 深拷贝设置对象，隔离弹窗草稿与外部持久化状态。 */
 function cloneSettings(settings: AppSettings): AppSettings {
   return {
     download: { ...settings.download },
@@ -133,7 +115,11 @@ watch(
 watch(
   () => props.open,
   (open) => {
-    if (open) refreshCacheSummary();
+    if (!open) return;
+    // 每次打开从已保存设置重置草稿，丢弃上次未保存的修改。
+    Object.assign(draft, cloneSettings(props.settings));
+    dictionaryChapterDraft.value = props.dictionaryChapterId;
+    refreshCacheSummary();
   },
   { immediate: true },
 );
@@ -145,8 +131,21 @@ watch(
   { immediate: true },
 );
 
+/** 将草稿恢复为默认设置值（不立即保存，需用户确认提交）。 */
 function resetDraft() {
-  Object.assign(draft, cloneSettings(defaultSettings));
+  Object.assign(draft, createDefaultSettings());
+}
+
+/** 提交整份设置；保存中时阻止重复提交。 */
+function submitSettings() {
+  if (props.saving) return;
+  emit("save", cloneSettings(draft));
+}
+
+/** 触发解码字典更新；更新中时阻止重复请求。 */
+function submitDictionaryUpdate() {
+  if (props.dictionaryUpdating) return;
+  emit("updateDictionary", dictionaryChapterDraft.value);
 }
 
 function handleUpdateAction() {
@@ -201,25 +200,27 @@ function updateActionLabel() {
 
 <template>
   <ModalShell :open="open" align="sheet" @close="close">
-    <section class="modal glass settings-modal">
+    <section
+      class="modal glass settings-modal"
+      role="dialog"
+      aria-modal="true"
+      :aria-labelledby="titleId"
+    >
       <header class="settings-header">
         <span class="modal-icon"><Settings2 :size="22" /></span>
-        <h2>设置</h2>
+        <h2 :id="titleId">设置</h2>
         <IconButton
           class="close-button"
           label="关闭"
           size="sm"
           :disabled="saving"
-          @click="emit('close')"
+          @click="close"
         >
           <X :size="16" />
         </IconButton>
       </header>
 
-      <form
-        class="settings-form"
-        @submit.prevent="emit('save', cloneSettings(draft))"
-      >
+      <form class="settings-form" @submit.prevent="submitSettings">
         <div class="settings-content">
           <section v-if="isAndroid" class="settings-group">
             <header class="settings-group-header">
@@ -351,15 +352,16 @@ function updateActionLabel() {
 
             <div class="setting-row">
               <div class="setting-info">
-                <strong>公开章节id</strong>
-                <small>更新字典所需的小说章节id</small>
+                <strong>公开章节 ID</strong>
+                <small>更新字典所需的小说章节 ID</small>
               </div>
               <label class="setting-control">
                 <input
                   v-model.number="dictionaryChapterDraft"
+                  aria-label="公开章节 ID"
                   type="number"
                   min="1"
-                  required
+                  @keydown.enter.prevent="submitDictionaryUpdate"
                 />
               </label>
             </div>
@@ -372,7 +374,7 @@ function updateActionLabel() {
               <UiButton
                 class="row-action"
                 :disabled="dictionaryUpdating"
-                @click="emit('updateDictionary', dictionaryChapterDraft)"
+                @click="submitDictionaryUpdate"
               >
                 <LoaderCircle
                   v-if="dictionaryUpdating"
@@ -601,11 +603,6 @@ function updateActionLabel() {
   font-size: 20px;
   margin: 0;
 }
-.settings-header p {
-  margin: 0;
-  color: var(--gray-11);
-  font-size: 12px;
-}
 .modal-icon {
   display: flex;
   flex: 0 0 auto;
@@ -766,6 +763,12 @@ input[type="checkbox"] {
 .toggle-control input:checked + .toggle::after {
   transform: translateX(18px);
 }
+.toggle-control:has(input:focus-visible) .toggle,
+.permission-button:focus-visible,
+.reset-button:focus-visible {
+  outline: 2px solid var(--brand-9);
+  outline-offset: 2px;
+}
 .row-action {
   flex: 0 0 auto;
 }
@@ -844,7 +847,7 @@ input[type="checkbox"] {
     border-bottom: 0;
     border-left: 0;
     border-radius: 20px 20px 0 0;
-    --glass-lift: 0 -12px 30px -12px rgba(137, 76, 55, 0.24);
+    --glass-lift: 0 -12px 30px -12px rgba(var(--glass-ink), 0.24);
   }
   .settings-header {
     gap: 10px;
@@ -958,6 +961,14 @@ input[type="checkbox"] {
   .save-button {
     flex: 0 0 auto;
     min-width: 96px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toggle,
+  .toggle::after,
+  .permission-button {
+    transition: none;
   }
 }
 </style>

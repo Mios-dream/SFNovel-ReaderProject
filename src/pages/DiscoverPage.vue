@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/**
+ * 发现页：展示首页轮播推荐、分类切换、本周热门、最近更新与全局搜索结果。
+ */
 import { invoke } from "@tauri-apps/api/core";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
@@ -13,13 +16,13 @@ import {
 } from "@lucide/vue";
 import NovelCard from "../components/NovelCard.vue";
 import PageFrame from "../components/PageFrame.vue";
+import { showToast } from "../composables/useToast";
 import { nativeErrorMessage } from "../utils/native";
 import type { DiscoverFeed, Novel } from "../types";
 import { extractDominantColor } from "../utils/dominantColor";
-import { trimMetric } from "../utils/format";
+import { formatMonthDay, trimMetric } from "../utils/format";
 
 import { usePicker, useRemote, useSearch } from "../desk";
-import { formatMonthDay } from "../utils/format";
 
 const picker = usePicker();
 const remote = useRemote();
@@ -31,7 +34,10 @@ const HERO_TINT_FALLBACK = "rgb(226 148 100)";
 const home = ref<DiscoverFeed>();
 const homeLoading = ref(false);
 const homeError = ref("");
+/** 已成功加载的分类 ID；仅在请求成功后提交，失败时保留上次成功态并允许重试。 */
 const activeCategory = ref<number>();
+/** 最近一次请求的目标分类 ID，用于失败后的原地重试。 */
+const requestedCategory = ref<number>();
 /** 轨道虚拟位置：0 为"末尾克隆"，1..total 为真实页，total+1 为"开头克隆"。 */
 const virtualIndex = ref(1);
 const sliding = ref(false);
@@ -41,6 +47,9 @@ const heroTint = ref(HERO_TINT_FALLBACK);
 let homeRequest = 0;
 let carouselTimer: number | undefined;
 let slideTimer: number | undefined;
+let jumpFrame1: number | undefined;
+let jumpFrame2: number | undefined;
+let dragResetTimer: number | undefined;
 let tintRequest = 0;
 const coverTints = new Map<string, string>();
 
@@ -61,6 +70,10 @@ const activeSlideIndex = computed(() => {
   if (!total) return 0;
   return (((virtualIndex.value - 1) % total) + total) % total;
 });
+/** 当前可见轮播项在 `trackSlides` 中的下标；单张时不克隆，始终为 0。 */
+const activeTrackIndex = computed(() =>
+  heroSlides.value.length < 2 ? 0 : virtualIndex.value,
+);
 const activeSlide = computed(() => heroSlides.value[activeSlideIndex.value]);
 /** 渲染轨道：首尾各克隆一张，实现无缝循环。 */
 const trackSlides = computed(() => {
@@ -76,9 +89,34 @@ const trackSlides = computed(() => {
   ];
 });
 
+/** 取消无缝循环跳转排队的嵌套动画帧，避免卸载或切分类后误改状态。 */
+function cancelJumpFrames() {
+  if (jumpFrame1 != null) {
+    cancelAnimationFrame(jumpFrame1);
+    jumpFrame1 = undefined;
+  }
+  if (jumpFrame2 != null) {
+    cancelAnimationFrame(jumpFrame2);
+    jumpFrame2 = undefined;
+  }
+}
+
+/** 取消延迟清除拖拽标记的计时器。 */
+function cancelDragResetTimer() {
+  if (dragResetTimer != null) {
+    window.clearTimeout(dragResetTimer);
+    dragResetTimer = undefined;
+  }
+}
+
+/**
+ * 加载指定分类的发现页内容；请求失败时不覆盖已生效分类，并向用户展示错误提示。
+ *
+ * @param typeId 分类 ID，`undefined` 表示全部。
+ */
 async function loadHome(typeId?: number) {
   const request = ++homeRequest;
-  activeCategory.value = typeId;
+  requestedCategory.value = typeId;
   homeLoading.value = true;
   homeError.value = "";
   try {
@@ -86,18 +124,23 @@ async function loadHome(typeId?: number) {
       typeId: typeId ?? null,
     });
     if (request === homeRequest) {
+      activeCategory.value = typeId;
       home.value = feed;
       resetCarouselState();
     }
   } catch (error) {
-    if (request === homeRequest)
-      homeError.value = nativeErrorMessage(error, "首页内容加载失败");
+    if (request === homeRequest) {
+      const message = nativeErrorMessage(error, "首页内容加载失败");
+      homeError.value = message;
+      if (home.value) showToast(message, "error");
+    }
   } finally {
     if (request === homeRequest) homeLoading.value = false;
   }
 }
 
 function resetCarouselState() {
+  cancelJumpFrames();
   if (slideTimer != null) {
     window.clearTimeout(slideTimer);
     slideTimer = undefined;
@@ -107,8 +150,9 @@ function resetCarouselState() {
   virtualIndex.value = 1;
 }
 
+/** 切换作品分类；若上次加载出错，允许重新点击当前分类发起重试。 */
 function selectCategory(typeId?: number) {
-  if (activeCategory.value === typeId) return;
+  if (activeCategory.value === typeId && !homeError.value) return;
   void loadHome(typeId);
 }
 
@@ -141,13 +185,16 @@ function settleTrack() {
 }
 
 function jumpTo(position: number) {
+  cancelJumpFrames();
   silentMove.value = true;
   virtualIndex.value = position;
-  requestAnimationFrame(() =>
-    requestAnimationFrame(() => {
+  jumpFrame1 = requestAnimationFrame(() => {
+    jumpFrame1 = undefined;
+    jumpFrame2 = requestAnimationFrame(() => {
+      jumpFrame2 = undefined;
       silentMove.value = false;
-    }),
-  );
+    });
+  });
 }
 
 function showSlide(index: number) {
@@ -185,23 +232,24 @@ const trackStyle = computed(() => {
     dragLocked.value || silentMove.value || prefersReducedMotion.matches;
   return {
     transform: `translate3d(calc(${virtualIndex.value * -100}% + ${dragDX.value}px), 0, 0)`,
-    transition:
-      noTransition
-        ? "none"
-        : `transform ${trackTransitionMs}ms cubic-bezier(0.22, 0.61, 0.36, 1)`,
+    transition: noTransition
+      ? "none"
+      : `transform ${trackTransitionMs}ms cubic-bezier(0.22, 0.61, 0.36, 1)`,
   };
 });
 
 function onHeroPointerDown(event: PointerEvent) {
+  // 在判断按钮早退前先清掉残留拖拽态，避免上一次拖出区域后吞掉后续按钮点击。
+  cancelDragResetTimer();
+  dragMoved = false;
   if (heroSlides.value.length < 2 || sliding.value) return;
   if (event.pointerType === "mouse" && event.button !== 0) return;
   const target = event.target as HTMLElement | null;
-  if (target?.closest("button")) return; // 箭头/圆点按钮不参与滑动
+  if (target?.closest("button")) return;
   dragPointerId = event.pointerId;
   dragStartX = event.clientX;
   dragStartY = event.clientY;
   dragStartTime = performance.now();
-  dragMoved = false;
 }
 
 function onHeroPointerMove(event: PointerEvent) {
@@ -216,11 +264,20 @@ function onHeroPointerMove(event: PointerEvent) {
       return;
     }
     dragLocked.value = true;
-    (event.currentTarget as HTMLElement)
-      .setPointerCapture?.(event.pointerId);
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
   }
   dragDX.value = dx;
   if (Math.abs(dx) > 8) dragMoved = true;
+}
+
+/** 指针结束后安排下一个宏任务清空拖拽拦截标记，防止无后续 click 时滞留。 */
+function scheduleDragMovedReset() {
+  cancelDragResetTimer();
+  if (!dragMoved) return;
+  dragResetTimer = window.setTimeout(() => {
+    dragResetTimer = undefined;
+    dragMoved = false;
+  }, 0);
 }
 
 function onHeroPointerUp(event: PointerEvent) {
@@ -232,6 +289,7 @@ function onHeroPointerUp(event: PointerEvent) {
   const threshold = Math.max(48, width * 0.12);
   const flick = Math.abs(dx) > 30 && elapsed < 260;
   resetDrag();
+  scheduleDragMovedReset();
   if (Math.abs(dx) >= threshold || flick) {
     if (dx < 0) nextSlide();
     else previousSlide();
@@ -245,6 +303,7 @@ function onHeroPointerCancel(event: PointerEvent) {
   if (event.pointerId !== dragPointerId) return;
   const wasLocked = dragLocked.value;
   resetDrag();
+  scheduleDragMovedReset();
   if (wasLocked) animateTo(virtualIndex.value);
 }
 
@@ -259,6 +318,7 @@ function onHeroClickCapture(event: MouseEvent) {
     // 拖拽结束后的 click 不应触发打开作品
     event.stopPropagation();
     event.preventDefault();
+    cancelDragResetTimer();
     dragMoved = false;
   }
 }
@@ -268,6 +328,7 @@ function conciseDescription(value?: string) {
 }
 
 async function updateHeroTint(cover?: string) {
+  if (search.searched.value) return;
   const request = ++tintRequest;
   if (!cover) {
     heroTint.value = HERO_TINT_FALLBACK;
@@ -289,17 +350,22 @@ async function updateHeroTint(cover?: string) {
   heroTint.value = color;
 }
 
+/** 仅在首页可见、未暂停且存在多张轮播图时启动自动切换定时器。 */
 function restartCarousel() {
   if (carouselTimer != null) window.clearInterval(carouselTimer);
   carouselTimer = undefined;
   if (
+    search.searched.value ||
+    carouselPaused.value ||
     heroSlides.value.length < 2 ||
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  )
+    prefersReducedMotion.matches
+  ) {
     return;
+  }
   carouselTimer = window.setInterval(() => {
-    if (!carouselPaused.value && !dragLocked.value && !sliding.value)
+    if (!carouselPaused.value && !dragLocked.value && !sliding.value) {
       nextSlide();
+    }
   }, 6500);
 }
 
@@ -314,11 +380,29 @@ watch(heroSlides, restartCarousel, { flush: "post" });
 watch(carouselPaused, restartCarousel);
 watch(activeSlideIndex, restartCarousel);
 watch(() => activeSlide.value?.novelCover, updateHeroTint, { immediate: true });
+watch(
+  () => search.searched.value,
+  (searched) => {
+    if (searched) {
+      restartCarousel();
+      tintRequest += 1;
+      return;
+    }
+    if (!home.value && !homeLoading.value) void loadHome(activeCategory.value);
+    restartCarousel();
+    void updateHeroTint(activeSlide.value?.novelCover);
+  },
+);
 
-onMounted(() => void loadHome());
+onMounted(() => {
+  if (!search.searched.value && !home.value) void loadHome();
+});
 onBeforeUnmount(() => {
   if (carouselTimer != null) window.clearInterval(carouselTimer);
   if (slideTimer != null) window.clearTimeout(slideTimer);
+  cancelJumpFrames();
+  cancelDragResetTimer();
+  homeRequest += 1;
   tintRequest += 1;
 });
 </script>
@@ -356,9 +440,9 @@ onBeforeUnmount(() => {
                 v-for="(entry, index) in trackSlides"
                 :key="entry.key"
                 class="hero-slide"
-                :class="{ 'is-active': index === virtualIndex }"
+                :class="{ 'is-active': index === activeTrackIndex }"
                 :style="{ left: `${index * 100}%` }"
-                :aria-hidden="index !== virtualIndex"
+                :aria-hidden="index !== activeTrackIndex"
               >
                 <img
                   v-if="entry.novel.novelCover"
@@ -371,7 +455,7 @@ onBeforeUnmount(() => {
                 <div
                   class="hero-inner"
                   role="link"
-                  :tabindex="index === virtualIndex ? 0 : -1"
+                  :tabindex="index === activeTrackIndex ? 0 : -1"
                   :aria-label="`查看 ${entry.novel.novelName}`"
                   @click="openNovel(entry.novel)"
                   @keydown.enter="openNovel(entry.novel)"
@@ -438,218 +522,211 @@ onBeforeUnmount(() => {
           <section v-else-if="homeError" class="empty-state home-error">
             <BookOpen :size="28" />
             <p>{{ homeError }}</p>
-            <button @click="loadHome(activeCategory)">
+            <button type="button" @click="loadHome(requestedCategory)">
               <RotateCw :size="15" />重新加载
             </button>
           </section>
-
-          <form class="search-box glass" @submit.prevent="search.search">
-            <Search :size="21" />
-            <input
-              :value="search.query.value"
-              autocomplete="off"
-              placeholder="搜索书名、作者或关键词"
-              aria-label="搜索作品"
-              @input="
-                search.query.value = ($event.target as HTMLInputElement).value
-              "
-            />
-            <button
-              class="primary-button"
-              type="submit"
-              :disabled="search.loading.value"
-            >
-              <LoaderCircle
-                v-if="search.loading.value"
-                class="spin"
-                :size="17"
-              /><span>{{ search.loading.value ? "搜索中" : "搜索" }}</span>
-            </button>
-          </form>
-
-          <template v-if="home">
-            <section class="category-strip" aria-label="作品分类">
-              <div class="category-list">
-                <button
-                  :class="{ active: activeCategory == null }"
-                  :disabled="homeLoading"
-                  @click="selectCategory()"
-                >
-                  全部
-                </button>
-                <button
-                  v-for="category in categories"
-                  :key="category.typeId"
-                  :class="{ active: activeCategory === category.typeId }"
-                  :disabled="homeLoading"
-                  @click="selectCategory(category.typeId)"
-                >
-                  {{ category.typeName }}
-                </button>
-              </div>
-              <LoaderCircle
-                v-if="homeLoading"
-                class="spin category-loading"
-                :size="17"
-                aria-label="正在刷新"
-              />
-            </section>
-
-            <section v-if="ranking.length" class="feed-section">
-              <header class="feed-heading">
-                <h2>本周热门</h2>
-              </header>
-              <div class="ranking-grid">
-                <button
-                  v-for="(novel, index) in ranking"
-                  :key="novel.novelId"
-                  class="rank-card"
-                  @click="openNovel(novel)"
-                >
-                  <span class="rank-cover">
-                    <img
-                      v-if="novel.novelCover"
-                      :src="novel.novelCover"
-                      :alt="`${novel.novelName} 封面`"
-                    />
-                    <BookOpen v-else :size="34" />
-                    <span class="rank-index" :class="{ leading: index < 3 }">{{
-                      String(index + 2).padStart(2, "0")
-                    }}</span>
-                  </span>
-                  <strong class="rank-title">{{ novel.novelName }}</strong>
-                  <!-- <span class="rank-author">{{ novel.authorName }}</span> -->
-                  <span v-if="novel.tags?.length" class="rank-tags">
-                    <span v-for="tag in novel.tags.slice(0, 2)" :key="tag">{{
-                      tag
-                    }}</span>
-                  </span>
-                  <span class="rank-meta">
-                    <span v-if="novel.score != null"
-                      ><Star :size="12" fill="currentColor" />{{
-                        novel.score.toFixed(1)
-                      }}</span
-                    >
-                    <span v-if="novel.viewCount != null">{{
-                      formatMetric(novel.viewCount)
-                    }}</span>
-                  </span>
-                </button>
-              </div>
-            </section>
-
-            <section v-if="recent.length" class="feed-section recent-section">
-              <header class="feed-heading">
-                <h2>最近更新</h2>
-              </header>
-              <div class="recent-grid">
-                <button
-                  v-for="novel in recent"
-                  :key="novel.novelId"
-                  class="recent-card glass glass-flat"
-                  @click="openNovel(novel)"
-                >
-                  <span class="recent-cover">
-                    <img
-                      v-if="novel.novelCover"
-                      :src="novel.novelCover"
-                      :alt="`${novel.novelName} 封面`"
-                    />
-                    <BookOpen v-else :size="26" />
-                  </span>
-                  <span class="recent-copy">
-                    <strong>{{ novel.novelName }}</strong>
-                    <span class="recent-author">{{ novel.authorName }}</span>
-                    <span class="recent-description">{{
-                      novel.description || "暂无简介"
-                    }}</span>
-                    <span class="recent-footer">
-                      <template v-if="novel.tags?.length">
-                        <span
-                          v-for="tag in novel.tags.slice(0, 2)"
-                          :key="tag"
-                          class="recent-tag"
-                          >{{ tag }}</span
-                        >
-                      </template>
-                      <template v-else>
-                        <span v-if="novel.latestChapterTitle"
-                          >更新至 {{ novel.latestChapterTitle }}</span
-                        >
-                        <time v-else>{{
-                          formatMonthDay(novel.lastUpdateTime)
-                        }}</time>
-                      </template>
-                    </span>
-                  </span>
-                </button>
-              </div>
-            </section>
-          </template>
         </template>
 
-        <template v-else>
-          <form
-            class="search-box glass search-box-active"
-            @submit.prevent="search.search"
+        <form
+          class="search-box glass"
+          :class="{ 'search-box-active': search.searched.value }"
+          @submit.prevent="search.search"
+        >
+          <Search :size="21" />
+          <input
+            :value="search.query.value"
+            autocomplete="off"
+            placeholder="搜索书名、作者或关键词"
+            aria-label="搜索作品"
+            @input="
+              search.query.value = ($event.target as HTMLInputElement).value
+            "
+          />
+          <button
+            class="primary-button"
+            type="submit"
+            :disabled="search.loading.value"
           >
-            <Search :size="21" />
-            <input
-              :value="search.query.value"
-              autocomplete="off"
-              placeholder="搜索书名、作者或关键词"
-              aria-label="搜索作品"
-              @input="
-                search.query.value = ($event.target as HTMLInputElement).value
-              "
-            />
-            <button
-              class="primary-button"
-              type="submit"
-              :disabled="search.loading.value"
-            >
-              <LoaderCircle
-                v-if="search.loading.value"
-                class="spin"
-                :size="17"
-              /><span>{{ search.loading.value ? "搜索中" : "搜索" }}</span>
-            </button>
-          </form>
+            <LoaderCircle
+              v-if="search.loading.value"
+              class="spin"
+              :size="17"
+            /><span>{{ search.loading.value ? "搜索中" : "搜索" }}</span>
+          </button>
+        </form>
 
-          <section class="results-section">
-            <header class="results-heading">
-              <h2>
-                {{
-                  search.loading.value
-                    ? "正在搜索"
-                    : `找到 ${search.results.value.length} 个作品`
-                }}
-              </h2>
-              <button class="clear-search" @click="search.clearSearch">
-                返回首页
+        <template v-if="!search.searched.value && home">
+          <section class="category-strip" aria-label="作品分类">
+            <div class="category-list">
+              <button
+                type="button"
+                :class="{ active: activeCategory == null }"
+                :disabled="homeLoading"
+                @click="selectCategory()"
+              >
+                全部
               </button>
-            </header>
+              <button
+                v-for="category in categories"
+                :key="category.typeId"
+                type="button"
+                :class="{ active: activeCategory === category.typeId }"
+                :disabled="homeLoading"
+                @click="selectCategory(category.typeId)"
+              >
+                {{ category.typeName }}
+              </button>
+            </div>
+            <LoaderCircle
+              v-if="homeLoading"
+              class="spin category-loading"
+              :size="17"
+              aria-label="正在刷新"
+            />
+          </section>
 
-            <div v-if="search.loading.value" class="empty-state">
-              <LoaderCircle class="spin" :size="26" />
-              <p>正在查找作品</p>
+          <div
+            v-if="homeError && !homeLoading"
+            class="category-error"
+            role="alert"
+          >
+            <span>{{ homeError }}</span>
+            <button type="button" @click="loadHome(requestedCategory)">
+              <RotateCw :size="14" />重试
+            </button>
+          </div>
+
+          <section v-if="ranking.length" class="feed-section">
+            <header class="feed-heading">
+              <h2>本周热门</h2>
+            </header>
+            <div class="ranking-grid">
+              <button
+                v-for="(novel, index) in ranking"
+                :key="novel.novelId"
+                type="button"
+                class="rank-card"
+                @click="openNovel(novel)"
+              >
+                <span class="rank-cover">
+                  <img
+                    v-if="novel.novelCover"
+                    :src="novel.novelCover"
+                    :alt="`${novel.novelName} 封面`"
+                  />
+                  <BookOpen v-else :size="34" />
+                  <span class="rank-index" :class="{ leading: index < 3 }">{{
+                    String(index + 2).padStart(2, "0")
+                  }}</span>
+                </span>
+                <strong class="rank-title">{{ novel.novelName }}</strong>
+                <span v-if="novel.tags?.length" class="rank-tags">
+                  <span v-for="tag in novel.tags.slice(0, 2)" :key="tag">{{
+                    tag
+                  }}</span>
+                </span>
+                <span class="rank-meta">
+                  <span v-if="novel.score != null"
+                    ><Star :size="12" fill="currentColor" />{{
+                      novel.score.toFixed(1)
+                    }}</span
+                  >
+                  <span v-if="novel.viewCount != null">{{
+                    formatMetric(novel.viewCount)
+                  }}</span>
+                </span>
+              </button>
             </div>
-            <div v-else-if="!search.results.value.length" class="empty-state">
-              <BookOpen :size="28" />
-              <p>没有找到匹配的作品</p>
-            </div>
-            <div v-else class="novel-grid">
-              <NovelCard
-                v-for="novel in search.results.value"
-                :key="`${novel.novelId}-${novel.bookshelfType || 'novel'}`"
-                :novel="novel"
-                :format-date="formatMonthDay"
-                @select="picker.openChapterPicker"
-                @detail="remote.openRemoteBookDetail"
-              />
+          </section>
+
+          <section v-if="recent.length" class="feed-section recent-section">
+            <header class="feed-heading">
+              <h2>最近更新</h2>
+            </header>
+            <div class="recent-grid">
+              <button
+                v-for="novel in recent"
+                :key="novel.novelId"
+                type="button"
+                class="recent-card glass glass-flat"
+                @click="openNovel(novel)"
+              >
+                <span class="recent-cover">
+                  <img
+                    v-if="novel.novelCover"
+                    :src="novel.novelCover"
+                    :alt="`${novel.novelName} 封面`"
+                  />
+                  <BookOpen v-else :size="26" />
+                </span>
+                <span class="recent-copy">
+                  <strong>{{ novel.novelName }}</strong>
+                  <span class="recent-author">{{ novel.authorName }}</span>
+                  <span class="recent-description">{{
+                    novel.description || "暂无简介"
+                  }}</span>
+                  <span class="recent-footer">
+                    <template v-if="novel.tags?.length">
+                      <span
+                        v-for="tag in novel.tags.slice(0, 2)"
+                        :key="tag"
+                        class="recent-tag"
+                        >{{ tag }}</span
+                      >
+                    </template>
+                    <template v-else>
+                      <span v-if="novel.latestChapterTitle"
+                        >更新至 {{ novel.latestChapterTitle }}</span
+                      >
+                      <time v-else>{{
+                        formatMonthDay(novel.lastUpdateTime)
+                      }}</time>
+                    </template>
+                  </span>
+                </span>
+              </button>
             </div>
           </section>
         </template>
+
+        <section v-else-if="search.searched.value" class="results-section">
+          <header class="results-heading">
+            <h2>
+              {{
+                search.loading.value
+                  ? "正在搜索"
+                  : `找到 ${search.results.value.length} 个作品`
+              }}
+            </h2>
+            <button
+              type="button"
+              class="clear-search"
+              @click="search.clearSearch"
+            >
+              返回首页
+            </button>
+          </header>
+
+          <div v-if="search.loading.value" class="empty-state">
+            <LoaderCircle class="spin" :size="26" />
+            <p>正在查找作品</p>
+          </div>
+          <div v-else-if="!search.results.value.length" class="empty-state">
+            <BookOpen :size="28" />
+            <p>没有找到匹配的作品</p>
+          </div>
+          <div v-else class="novel-grid">
+            <NovelCard
+              v-for="novel in search.results.value"
+              :key="`${novel.novelId}-${novel.mediaId || ''}-${novel.bookshelfType || 'novel'}`"
+              :novel="novel"
+              :format-date="formatMonthDay"
+              @select="picker.openChapterPicker"
+              @detail="remote.openRemoteBookDetail"
+            />
+          </div>
+        </section>
       </div>
     </main>
   </PageFrame>
@@ -986,7 +1063,32 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   color: #b9826d;
 }
-.feed-section {
+.category-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid #e7c1ae;
+  border-radius: 12px;
+  color: #ad6654;
+  background: #fff8f5;
+  font-size: 12px;
+}
+.category-error button {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  border: 1px solid #e7c1ae;
+  border-radius: 8px;
+  color: #a75b40;
+  background: rgba(255, 250, 246, 0.72);
+  font-size: 12px;
+  font-weight: 600;
+}.feed-section {
   margin-top: 31px;
 }
 .feed-heading {
@@ -1388,7 +1490,32 @@ onBeforeUnmount(() => {
     min-height: 30px;
     padding: 0 11px;
   }
-  .feed-section {
+  .category-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid #e7c1ae;
+  border-radius: 12px;
+  color: #ad6654;
+  background: #fff8f5;
+  font-size: 12px;
+}
+.category-error button {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  border: 1px solid #e7c1ae;
+  border-radius: 8px;
+  color: #a75b40;
+  background: rgba(255, 250, 246, 0.72);
+  font-size: 12px;
+  font-weight: 600;
+}.feed-section {
     margin-top: 25px;
   }
   .feed-heading h2,

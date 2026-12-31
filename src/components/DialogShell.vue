@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/**
+ * 通用对话框外壳：基于 `ModalShell` 统一标题栏、说明、内容区、底部操作区与无障碍语义。
+ */
 import { useId } from "vue";
 import { X } from "@lucide/vue";
 import ModalShell from "./ModalShell.vue";
@@ -21,7 +24,9 @@ const props = withDefaults(
 );
 const emit = defineEmits<{ close: [] }>();
 const titleId = useId();
+const descriptionId = useId();
 
+/** 在未被禁用关闭时向父级派发关闭事件。 */
 function close() {
   if (!props.closeDisabled) emit("close");
 }
@@ -35,6 +40,7 @@ function close() {
       role="dialog"
       aria-modal="true"
       :aria-labelledby="titleId"
+      :aria-describedby="description ? descriptionId : undefined"
     >
       <header class="ui-dialog-header">
         <div
@@ -61,7 +67,7 @@ function close() {
             <X :size="16" />
           </IconButton>
         </div>
-        <p v-if="description">{{ description }}</p>
+        <p v-if="description" :id="descriptionId">{{ description }}</p>
         <slot name="header" />
       </header>
       <div v-if="$slots.default" class="ui-dialog-body"><slot /></div>

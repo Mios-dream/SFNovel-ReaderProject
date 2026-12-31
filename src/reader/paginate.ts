@@ -43,6 +43,11 @@ const EPSILON = 1;
 
 /**
  * 将章节内容分页。
+ *
+ * 自动裁剪文本段末尾的空行，并在换页后的页首（`cursor === 0`）跳过空行，
+ * 避免章节末尾出现幽灵空白页或页首出现多余空白。
+ *
+ * @param options 分页输入参数（片段、标题、样式、视口与已解码插图）。
  * @returns 至少包含一页；每页的绘制单元坐标均为页面绝对坐标。
  */
 export function paginateText(options: PaginateOptions): ReaderPage[] {
@@ -85,6 +90,7 @@ export function paginateText(options: PaginateOptions): ReaderPage[] {
   // 标题优先占据页面顶部。
   const headingLines = wrapLine(ctx, title, contentWidth, headingFont);
   for (const line of headingLines) {
+    if (line === "") continue;
     ensureRoom(headingLineHeight);
     items.push({
       type: "text",
@@ -96,12 +102,26 @@ export function paginateText(options: PaginateOptions): ReaderPage[] {
     });
     cursor += headingLineHeight;
   }
-  cursor += headingMargin;
+  if (items.length > 0) cursor += headingMargin;
 
   for (const part of parts) {
     if (part.type === "text") {
       const lines = wrapParagraph(ctx, part.value, contentWidth, bodyFont);
+      // 裁剪段尾空行，避免章节末尾因多余换行生成空白尾页。
+      while (lines.length > 0 && lines[lines.length - 1] === "") {
+        lines.pop();
+      }
       for (const line of lines) {
+        if (line === "") {
+          // 换页后页首跳过空行；页中空行若放不下则直接换页而不带到下一页顶部。
+          if (cursor === 0) continue;
+          if (cursor + lineHeight > contentHeight + EPSILON && items.length > 0) {
+            flushPage();
+            continue;
+          }
+          cursor += lineHeight;
+          continue;
+        }
         ensureRoom(lineHeight);
         items.push({
           type: "text",

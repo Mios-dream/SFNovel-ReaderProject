@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+/**
+ * 章节购买卡片：展示单章与全部未购章节的价格、账号余额及购买入口。
+ */
+import { computed, ref, watch, type ComponentPublicInstance } from "vue";
 import { LoaderCircle, LockKeyhole } from "@lucide/vue";
 import type { UserProfile } from "../types";
 import UiButton from "./ui/UiButton.vue";
 
 export type PurchaseScope = "single" | "all";
+const SCOPE_ORDER: PurchaseScope[] = ["single", "all"];
 
 const props = withDefaults(
   defineProps<{
@@ -41,6 +45,32 @@ const emit = defineEmits<{
 const formatter = new Intl.NumberFormat("zh-CN");
 const selectedScope = ref<PurchaseScope>("single");
 const coverFailed = ref(false);
+const optionButtons = ref<HTMLButtonElement[]>([]);
+
+/** 记录购买范围单选按钮节点，供方向键切换时移动焦点。 */
+function setOptionButton(index: number, el: Element | ComponentPublicInstance | null) {
+  if (el instanceof HTMLButtonElement) optionButtons.value[index] = el;
+}
+
+/** 支持 radiogroup 方向键切换购买范围，购买进行中时忽略。 */
+function handleScopeKeydown(event: KeyboardEvent) {
+  if (props.purchasing) return;
+  if (
+    event.key !== "ArrowLeft" &&
+    event.key !== "ArrowRight" &&
+    event.key !== "ArrowUp" &&
+    event.key !== "ArrowDown"
+  ) {
+    return;
+  }
+  event.preventDefault();
+  const currentIndex = SCOPE_ORDER.indexOf(effectiveScope.value);
+  const offset =
+    event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+  const nextIndex = (currentIndex + offset + SCOPE_ORDER.length) % SCOPE_ORDER.length;
+  selectedScope.value = SCOPE_ORDER[nextIndex];
+  optionButtons.value[nextIndex]?.focus();
+}
 
 const singlePrice = computed(() => Math.max(0, props.price || 0));
 const allCount = computed(() =>
@@ -180,13 +210,17 @@ const ctaLabel = computed(() => {
       class="purchase-options"
       role="radiogroup"
       aria-label="选择购买范围"
+      @keydown="handleScopeKeydown"
     >
       <button
+        :ref="(el) => setOptionButton(0, el)"
         type="button"
         class="purchase-option"
         :class="{ active: effectiveScope === 'single' }"
         role="radio"
         :aria-checked="effectiveScope === 'single'"
+        :tabindex="effectiveScope === 'single' ? 0 : -1"
+        :disabled="purchasing"
         @click="selectedScope = 'single'"
       >
         <span class="option-label">购买本章</span>
@@ -194,11 +228,14 @@ const ctaLabel = computed(() => {
       </button>
 
       <button
+        :ref="(el) => setOptionButton(1, el)"
         type="button"
         class="purchase-option"
         :class="{ active: effectiveScope === 'all' }"
         role="radio"
         :aria-checked="effectiveScope === 'all'"
+        :tabindex="effectiveScope === 'all' ? 0 : -1"
+        :disabled="purchasing"
         @click="selectedScope = 'all'"
       >
         <span class="option-label">购买全部</span>
@@ -402,11 +439,15 @@ const ctaLabel = computed(() => {
     color var(--duration-fast) var(--ease-out),
     transform var(--duration-fast) var(--ease-out);
 }
-.purchase-option:hover:not(.active) {
+.purchase-option:hover:not(.active):not(:disabled) {
   background: var(--gray-4);
 }
-.purchase-option:active {
+.purchase-option:active:not(:disabled) {
   transform: scale(0.98);
+}
+.purchase-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 .purchase-option.active {
   border-color: var(--brand-9);

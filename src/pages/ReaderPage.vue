@@ -1,4 +1,8 @@
 <script setup lang="ts">
+/**
+ * 小说阅读页：支持本地与在线来源、纵向无限流滚动与 Canvas 仿真翻页两种模式，
+ * 并集成目录抽屉、字体/外观偏好持久化、阅读进度恢复与 VIP 章节购买。
+ */
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import {
   computed,
@@ -25,14 +29,12 @@ import {
 import { useRouter } from "vue-router";
 import BackButton from "../components/ui/BackButton.vue";
 import {
+  parseLocalChapterParts,
+  parseOnlineChapterParts,
   usePagedReader,
   type ReaderChapterPart,
   type ReaderStyle,
 } from "../reader";
-import {
-  parseLocalChapterParts,
-  parseOnlineChapterParts,
-} from "../reader/chapterParts";
 import type { DisplayMode } from "../types";
 import {
   APP_CACHE_KEYS,
@@ -46,9 +48,7 @@ import {
   writePreference,
 } from "../utils/preferences";
 import DrawerShell from "../components/DrawerShell.vue";
-import ChapterPurchaseCard, {
-  type PurchaseScope,
-} from "../components/ChapterPurchaseCard.vue";
+import ChapterPurchaseCard from "../components/ChapterPurchaseCard.vue";
 import ChapterPurchaseModal from "../components/ChapterPurchaseModal.vue";
 import DirectoryGroupTitle, {
   DIRECTORY_GROUP_HEIGHT,
@@ -56,8 +56,11 @@ import DirectoryGroupTitle, {
 import ReaderChrome, {
   type ReaderAction,
 } from "../components/ReaderChrome.vue";
-import { showToast } from "../composables/useToast";
-import { nativeErrorMessage } from "../utils/native";
+import {
+  useChapterPurchase,
+  type LockedChapterItem,
+} from "../composables/useChapterPurchase";
+import { useVirtualRows } from "../composables/useVirtualRows";
 
 import { useAuth, useLibrary, useOnline, useWorkspace } from "../desk";
 
@@ -263,7 +266,7 @@ const directoryVolumes = computed<DirectoryVolume[]>(() => {
   }));
 });
 type DirectoryRow =
-  | { kind: "volume"; key: string; title: string }
+  | { kind: "volume"; key: string; title: string; height: number }
   | {
       kind: "chapter";
       key: string;
@@ -272,6 +275,7 @@ type DirectoryRow =
       isVip?: boolean;
       isUnlocked?: boolean;
       needFireMoney?: number;
+      height: number;
     };
 const DIRECTORY_VOLUME_HEIGHT = DIRECTORY_GROUP_HEIGHT;
 const DIRECTORY_CHAPTER_HEIGHT = 48;
@@ -282,6 +286,7 @@ const directoryRows = computed<DirectoryRow[]>(() =>
       kind: "volume" as const,
       key: `volume-${volumeIndex}`,
       title: volume.title,
+      height: DIRECTORY_VOLUME_HEIGHT,
     },
     ...volume.chapters.map((item) => ({
       kind: "chapter" as const,
@@ -291,44 +296,15 @@ const directoryRows = computed<DirectoryRow[]>(() =>
       isVip: item.isVip,
       isUnlocked: item.isUnlocked,
       needFireMoney: item.needFireMoney,
+      height: DIRECTORY_CHAPTER_HEIGHT,
     })),
   ]),
 );
-const directoryOffsets = computed(() => {
-  const offsets: number[] = [];
-  let offset = 0;
-  for (const row of directoryRows.value) {
-    offsets.push(offset);
-    offset +=
-      row.kind === "volume"
-        ? DIRECTORY_VOLUME_HEIGHT
-        : DIRECTORY_CHAPTER_HEIGHT;
-  }
-  offsets.push(offset);
-  return offsets;
-});
-const directoryScrollTop = ref(0);
-const directoryViewportHeight = ref(0);
-const directoryWindow = computed(() => {
-  const rows = directoryRows.value;
-  const offsets = directoryOffsets.value;
-  const top = directoryScrollTop.value;
-  let start = 0;
-  while (start < rows.length - 1 && offsets[start + 1] <= top) start++;
-  let end = start;
-  while (
-    end < rows.length &&
-    offsets[end] < top + directoryViewportHeight.value
-  )
-    end++;
-  const from = Math.max(0, start - DIRECTORY_OVERSCAN);
-  const to = Math.min(rows.length, end + DIRECTORY_OVERSCAN);
-  return {
-    rows: rows.slice(from, to),
-    top: offsets[from],
-    bottom: offsets[rows.length] - offsets[to],
-  };
-});
+const {
+  container: directoryList,
+  windowed: directoryWindow,
+  handleScroll: handleDirectoryScroll,
+} = useVirtualRows(() => directoryRows.value, DIRECTORY_OVERSCAN);
 type VerticalChapterItem = {
   id: number;
   title: string;
@@ -344,6 +320,9 @@ const loadingPrevVertical = ref(false);
 let verticalStreamToken = 0;
 let lastVerticalScrollTop = 0;
 let progressSaveTimer: number | undefined;
+/** 初始纵向滚动恢复目标：待该章内嵌图片加载稳定后再开放进度写入。 */
+let restoringVerticalTarget: { chapterId: number; ratio: number } | null = null;
+let restoringVerticalTimer: number | undefined;
 
 const bookProgressKey = computed(() => {
   if (online.value) {
@@ -354,29 +333,12 @@ const bookProgressKey = computed(() => {
   return name ? readingProgressKey("local", name) : "";
 });
 
-type LockedChapter = {
-  id: number;
-  title: string;
-  volume?: string;
-  price: number;
-  originPrice: number;
-};
-
-type ChapterPurchaseRequest = {
-  scope: PurchaseScope;
-  resumeChapterId: number;
-  chapterIds: number[];
-  chapterCount: number;
-  chapterTitle?: string;
-  totalPrice: number;
-  originTotalPrice: number;
-};
-
 const lockedChapterId = ref<number | null>(null);
-const purchaseTarget = ref<ChapterPurchaseRequest | null>(null);
-const purchasingChapter = ref(false);
 
-function findLockedTextChapter(chapterId?: number): LockedChapter | undefined {
+/** 查询指定在线文字章节是否处于未解锁 VIP 锁章状态。 */
+function findLockedTextChapter(
+  chapterId?: number,
+): LockedChapterItem | undefined {
   if (!online.value || !chapterId) return undefined;
   const target = reading.textChapters.value.find(
     (item) => item.id === chapterId,
@@ -392,34 +354,51 @@ function findLockedTextChapter(chapterId?: number): LockedChapter | undefined {
   };
 }
 
-const allLockedChapters = computed(() =>
+const allLockedChapters = computed<LockedChapterItem[]>(() =>
   online.value
-    ? reading.textChapters.value.filter(
-        (item) => item.isVip && !item.isUnlocked && item.id > 0,
-      )
+    ? reading.textChapters.value
+        .filter((item) => item.isVip && !item.isUnlocked && item.id > 0)
+        .map((item) => {
+          const price = Math.max(0, item.needFireMoney || 0);
+          return {
+            id: item.id,
+            title: item.title,
+            volume: item.volume,
+            price,
+            originPrice: Math.max(price, item.originNeedFireMoney || 0),
+          };
+        })
     : [],
 );
-const allLockedCount = computed(() => allLockedChapters.value.length);
-const allLockedPrice = computed(() =>
-  allLockedChapters.value.reduce(
-    (sum, item) => sum + Math.max(0, item.needFireMoney || 0),
-    0,
-  ),
-);
-const allLockedOriginPrice = computed(() =>
-  allLockedChapters.value.reduce((sum, item) => {
-    const price = Math.max(0, item.needFireMoney || 0);
-    return sum + Math.max(price, item.originNeedFireMoney || 0);
-  }, 0),
-);
 
-const lockedChapter = computed<LockedChapter | null>(() =>
+const {
+  purchaseRequest: purchaseTarget,
+  purchasing: purchasingChapter,
+  allLockedCount,
+  allLockedPrice,
+  requestPurchase: requestChapterPurchase,
+  confirmPurchase: confirmChapterPurchase,
+  clearPurchaseRequest,
+} = useChapterPurchase({
+  mediaType: "novel",
+  lockedChapters: () => allLockedChapters.value,
+  onPurchased: async (request) => {
+    if (lockedChapterId.value === request.resumeChapterId) {
+      lockedChapterId.value = null;
+      await openChapter(request.resumeChapterId);
+    } else if (displayMode.value === "vertical") {
+      void appendNextVerticalChapter();
+    }
+  },
+});
+
+const lockedChapter = computed<LockedChapterItem | null>(() =>
   lockedChapterId.value
     ? (findLockedTextChapter(lockedChapterId.value) ?? null)
     : null,
 );
 
-const nextLockedVerticalChapter = computed<LockedChapter | null>(() => {
+const nextLockedVerticalChapter = computed<LockedChapterItem | null>(() => {
   if (
     !online.value ||
     displayMode.value !== "vertical" ||
@@ -433,61 +412,6 @@ const nextLockedVerticalChapter = computed<LockedChapter | null>(() => {
   const nextMeta = idx >= 0 ? chapters.value[idx + 1] : undefined;
   return nextMeta ? (findLockedTextChapter(nextMeta.id) ?? null) : null;
 });
-
-function requestChapterPurchase(
-  target: LockedChapter,
-  scope: PurchaseScope = "single",
-) {
-  if (scope === "all" && allLockedCount.value > 1) {
-    purchaseTarget.value = {
-      scope: "all",
-      resumeChapterId: target.id,
-      chapterIds: allLockedChapters.value.map((item) => item.id),
-      chapterCount: allLockedCount.value,
-      totalPrice: allLockedPrice.value,
-      originTotalPrice: allLockedOriginPrice.value,
-    };
-  } else {
-    purchaseTarget.value = {
-      scope: "single",
-      resumeChapterId: target.id,
-      chapterIds: [target.id],
-      chapterCount: 1,
-      chapterTitle: target.title,
-      totalPrice: target.price,
-      originTotalPrice: target.originPrice,
-    };
-  }
-  if (auth.auth.value.appAuthenticated) {
-    void auth.loadAccountProfile(true);
-  }
-}
-
-async function confirmChapterPurchase() {
-  const target = purchaseTarget.value;
-  const book = reading.onlineBook.value;
-  if (!target || !book || purchasingChapter.value) return;
-  purchasingChapter.value = true;
-  try {
-    await reading.purchaseChapters(book, "novel", target.chapterIds);
-    purchaseTarget.value = null;
-    showToast(
-      target.scope === "all"
-        ? `已购买全部 ${target.chapterCount} 章`
-        : "购买成功",
-    );
-    if (lockedChapterId.value === target.resumeChapterId) {
-      lockedChapterId.value = null;
-      await openChapter(target.resumeChapterId);
-    } else if (displayMode.value === "vertical") {
-      void appendNextVerticalChapter();
-    }
-  } catch (error) {
-    showToast(nativeErrorMessage(error, "购买章节失败"), "error");
-  } finally {
-    purchasingChapter.value = false;
-  }
-}
 
 const activeChapter = computed(() => {
   if (lockedChapter.value) return lockedChapter.value;
@@ -507,7 +431,6 @@ const previousChapter = computed(() => chapters.value[chapterIndex.value - 1]);
 const nextChapter = computed(() => chapters.value[chapterIndex.value + 1]);
 const controlsVisible = ref(true);
 const directoryOpen = ref(false);
-const directoryList = ref<HTMLElement>();
 const initialPreferences = readReaderPreferences();
 const displayMode = ref<DisplayMode>(initialPreferences.displayMode);
 const fontSize = ref(initialPreferences.fontSize);
@@ -539,6 +462,8 @@ const activePanel = ref<ReaderPanel | null>(null);
 const verticalProgress = ref(0);
 const chapterLoading = ref(false);
 const requestedChapterId = ref<number>();
+/** 单调递增的章节切换请求令牌，确保后发起的切换始终覆盖旧响应。 */
+let chapterRequestToken = 0;
 type PagedToast = { message: string; tone: "info" | "error" };
 const pagedToast = ref<PagedToast | null>(null);
 let pagedToastTimer: number | undefined;
@@ -642,23 +567,33 @@ function readerStyle(): ReaderStyle {
   };
 }
 
-const { pageIndex, pageCount, relayout, goNext, goPrev } = usePagedReader({
-  canvas: readerCanvas,
-  parts: () => chapterParts.value,
-  title: () => chapter.value?.title || "",
-  style: readerStyle,
-  prepareNeighbor,
-  onReachEnd: () => void handlePagedBoundary("next"),
-  onReachStart: () => void handlePagedBoundary("previous"),
-  onTap: (zone) => {
-    if (zone === "prev") previous();
-    else if (zone === "next") next();
-    else toggleControls();
-  },
-});
+const { pageIndex, pageCount, relayout, cancelCommit, goNext, goPrev } =
+  usePagedReader({
+    canvas: readerCanvas,
+    parts: () => chapterParts.value,
+    title: () => chapter.value?.title || "",
+    style: readerStyle,
+    prepareNeighbor,
+    onReachEnd: () => void handlePagedBoundary("next"),
+    onReachStart: () => void handlePagedBoundary("previous"),
+    onTap: (zone) => {
+      if (zone === "prev") previous();
+      else if (zone === "next") next();
+      else toggleControls();
+    },
+  });
 
+/**
+ * 处理翻页引擎到达章节首/尾边界的跨章请求。
+ *
+ * 任何提前返回或加载失败路径都会调用 `cancelCommit()` 回滚提交状态，
+ * 避免引擎停留在边界页并永久锁定手势。
+ *
+ * @param direction 翻页边界方向：`"previous"` 上一章或 `"next"` 下一章。
+ */
 async function handlePagedBoundary(direction: "previous" | "next") {
   if (chapterLoading.value || onlineLoading.value) {
+    cancelCommit();
     window.clearTimeout(loadingToastTimer);
     loadingToastTimer = undefined;
     showPagedToast(
@@ -671,14 +606,16 @@ async function handlePagedBoundary(direction: "previous" | "next") {
   const target =
     direction === "next" ? nextChapter.value : previousChapter.value;
   if (!target) {
+    cancelCommit();
     if (direction === "next") showPagedToast("已经到末尾了~");
     return;
   }
-  await openChapter(target.id, {
+  const opened = await openChapter(target.id, {
     atEnd: direction === "previous",
     adopt: direction,
     pagedTurn: true,
   });
+  if (!opened) cancelCommit();
 }
 
 const canGoPrevious = computed(() =>
@@ -737,8 +674,31 @@ function currentVerticalChapterItem(): VerticalChapterItem | undefined {
   };
 }
 
+/** 返回当前章节内的归一化阅读进度（0 ~ 1），用于跨模式与排版变更定位。 */
+function currentReadingRatio(): number {
+  if (displayMode.value === "paged") {
+    return pageCount.value > 1 ? pageIndex.value / (pageCount.value - 1) : 0;
+  }
+  return verticalProgress.value;
+}
+
+/** 取消纵向滚动恢复的挂起状态与定时器。 */
+function clearVerticalRestore(): void {
+  window.clearTimeout(restoringVerticalTimer);
+  restoringVerticalTimer = undefined;
+  restoringVerticalTarget = null;
+}
+
+/** 结束初始纵向滚动恢复并同步当前进度。 */
+function finishVerticalRestore(): void {
+  if (!restoringVerticalTarget) return;
+  clearVerticalRestore();
+  updateScrollProgress();
+}
+
 function resetVerticalStream() {
   verticalStreamToken += 1;
+  clearVerticalRestore();
   loadingNextVertical.value = false;
   loadingPrevVertical.value = false;
   lastVerticalScrollTop = 0;
@@ -770,11 +730,20 @@ async function fetchVerticalChapter(
   };
 }
 
+/**
+ * 持久化当前书籍的阅读进度。
+ *
+ * 处于 VIP 锁定章节或初始纵向插图恢复阶段时跳过写入，防止覆写已有书签。
+ *
+ * @param immediate 为 `true` 时立即写入，否则防抖 250ms。
+ */
 function persistReadingProgress(immediate = false) {
+  if (lockedChapter.value || restoringVerticalTarget) return;
   const key = bookProgressKey.value;
   const current = activeChapter.value;
   if (!key || !current) return;
   const save = () => {
+    if (lockedChapter.value || restoringVerticalTarget) return;
     writeReadingProgress(key, {
       chapterId: current.id,
       chapterTitle: current.title,
@@ -788,9 +757,11 @@ function persistReadingProgress(immediate = false) {
     save();
     return;
   }
+  if (unmounted) return;
   progressSaveTimer = window.setTimeout(save, 250);
 }
 
+/** 按比例将纵向阅读容器滚动到指定章节的对应位置。 */
 function applyVerticalScrollRatio(chapterId: number, ratio: number) {
   const container = readerElement.value;
   if (!container) return;
@@ -798,17 +769,63 @@ function applyVerticalScrollRatio(chapterId: number, ratio: number) {
     `[data-chapter-id="${chapterId}"]`,
   );
   if (!section) return;
+  const clamped = Math.min(1, Math.max(0, ratio));
   const maxOffset = Math.max(0, section.offsetHeight - container.clientHeight);
-  const targetTop = section.offsetTop + Math.round(maxOffset * ratio);
+  const targetTop = section.offsetTop + Math.round(maxOffset * clamped);
   container.scrollTo({ top: targetTop, left: 0 });
   lastVerticalScrollTop = container.scrollTop;
+  verticalProgress.value = clamped;
 }
 
 /**
- * 打开章节。
- * @param options.atEnd 定位到末页（从下一章回退时）。
- * @param options.adopt 沿用边界滑动时已显示的相邻章节位图，避免闪动。
- * @param options.restoreProgress 是否尝试恢复该章缓存的页码或滚动位置。
+ * 恢复纵向模式章节的相对滚动位置；若章节含未加载完成的插图，
+ * 暂缓进度写入并在插图就绪后重算目标滚动高度。
+ *
+ * @param chapterId 目标章节标识。
+ * @param ratio 目标滚动比例（0 ~ 1）。
+ */
+function restoreVerticalPosition(chapterId: number, ratio: number) {
+  clearVerticalRestore();
+  applyVerticalScrollRatio(chapterId, ratio);
+  const container = readerElement.value;
+  const section = container?.querySelector<HTMLElement>(
+    `[data-chapter-id="${chapterId}"]`,
+  );
+  const pendingImages = section
+    ? [...section.querySelectorAll("img")].filter((img) => !img.complete)
+    : [];
+  if (!pendingImages.length) {
+    updateScrollProgress();
+    return;
+  }
+  restoringVerticalTarget = { chapterId, ratio };
+  restoringVerticalTimer = window.setTimeout(finishVerticalRestore, 3000);
+}
+
+/** 章节插图加载或失败回调：若正处于初始滚动恢复期则补正滚动位置。 */
+function handleChapterImageSettled(chapterId: number) {
+  const target = restoringVerticalTarget;
+  if (!target) {
+    updateScrollProgress();
+    return;
+  }
+  if (target.chapterId !== chapterId) return;
+  applyVerticalScrollRatio(target.chapterId, target.ratio);
+  const section = readerElement.value?.querySelector<HTMLElement>(
+    `[data-chapter-id="${target.chapterId}"]`,
+  );
+  const stillPending = section
+    ? [...section.querySelectorAll("img")].some((img) => !img.complete)
+    : false;
+  if (!stillPending) finishVerticalRestore();
+}
+
+/**
+ * 打开指定章节；使用单调递增令牌保证连续点击时最新请求胜出。
+ *
+ * @param chapterId 目标章节标识。
+ * @param options 定位选项：支持定位到末页、沿用边界位图、恢复进度、按比例定位与翻页提示。
+ * @returns 目标章节成功打开并完成当前模式布局时返回 `true`，否则返回 `false`。
  */
 async function openChapter(
   chapterId?: number,
@@ -816,15 +833,18 @@ async function openChapter(
     atEnd?: boolean;
     adopt?: "previous" | "next";
     restoreProgress?: boolean;
+    progressRatio?: number;
     pagedTurn?: boolean;
   } = {},
-) {
-  if (!chapterId || chapterLoading.value) return;
+): Promise<boolean> {
+  if (!chapterId) return false;
+  const token = ++chapterRequestToken;
   const locked = findLockedTextChapter(chapterId);
   if (locked) {
     window.clearTimeout(loadingToastTimer);
     loadingToastTimer = undefined;
     clearPagedToast();
+    chapterLoading.value = false;
     requestedChapterId.value = chapterId;
     lockedChapterId.value = chapterId;
     directoryOpen.value = false;
@@ -832,17 +852,18 @@ async function openChapter(
     if (auth.auth.value.appAuthenticated) {
       void auth.loadAccountProfile(true);
     }
-    return;
+    return false;
   }
   lockedChapterId.value = null;
   chapterLoading.value = true;
   requestedChapterId.value = chapterId;
   let failed = false;
+  let opened = false;
   if (options.pagedTurn) {
     window.clearTimeout(loadingToastTimer);
     loadingToastTimer = window.setTimeout(() => {
       loadingToastTimer = undefined;
-      if (!chapterLoading.value) return;
+      if (!chapterLoading.value || token !== chapterRequestToken) return;
       showPagedToast("小萝正在努力加载中，请稍等", "info", 0);
     }, 120);
   }
@@ -850,10 +871,10 @@ async function openChapter(
     if (online.value)
       await reading.openOnlineTextChapter(chapterId, options.pagedTurn);
     else await library.openLocalChapter(chapterId, options.pagedTurn);
-    if (unmounted) return;
+    if (unmounted || token !== chapterRequestToken) return false;
     if (chapter.value?.id !== chapterId) {
       failed = true;
-      return;
+      return false;
     }
     directoryOpen.value = false;
     resetVerticalStream();
@@ -862,36 +883,52 @@ async function openChapter(
       : undefined;
     const matchedSaved = saved?.chapterId === chapterId ? saved : undefined;
     await nextTick();
+    if (unmounted || token !== chapterRequestToken) return false;
     if (displayMode.value === "vertical") {
-      if (matchedSaved && matchedSaved.scrollRatio > 0) {
-        applyVerticalScrollRatio(chapterId, matchedSaved.scrollRatio);
+      const targetRatio =
+        typeof options.progressRatio === "number"
+          ? options.progressRatio
+          : matchedSaved?.scrollRatio ?? 0;
+      if (targetRatio > 0) {
+        restoreVerticalPosition(chapterId, targetRatio);
       } else {
         readerElement.value?.scrollTo({ top: 0, left: 0 });
         lastVerticalScrollTop = 0;
+        updateScrollProgress();
       }
-      updateScrollProgress();
     } else {
       await relayout({
         atEnd: options.atEnd,
         adopt: options.adopt,
+        progressRatio:
+          !options.atEnd && !options.adopt ? options.progressRatio : undefined,
         pageIndex:
-          !options.atEnd && !options.adopt
+          !options.atEnd &&
+          !options.adopt &&
+          options.progressRatio === undefined
             ? matchedSaved?.pageIndex
             : undefined,
       });
     }
+    if (unmounted || token !== chapterRequestToken) return false;
+    opened = true;
     persistReadingProgress(true);
+    return true;
   } catch {
     failed = true;
+    return false;
   } finally {
-    window.clearTimeout(loadingToastTimer);
-    loadingToastTimer = undefined;
-    chapterLoading.value = false;
-    if (!unmounted) {
-      if (options.pagedTurn && failed)
-        showPagedToast("Σ(っ °Д °;)っ唉？！加载失败了", "error");
-      else if (pagedToast.value?.message === "小萝正在努力加载中，请稍等")
-        clearPagedToast();
+    if (token === chapterRequestToken) {
+      window.clearTimeout(loadingToastTimer);
+      loadingToastTimer = undefined;
+      chapterLoading.value = false;
+      if (!unmounted) {
+        if (options.pagedTurn && !opened) cancelCommit();
+        if (options.pagedTurn && failed)
+          showPagedToast("Σ(っ °Д °;)っ唉？！加载失败了", "error");
+        else if (pagedToast.value?.message === "小萝正在努力加载中，请稍等")
+          clearPagedToast();
+      }
     }
   }
 }
@@ -903,6 +940,7 @@ function goBack() {
 async function retryOnlineLoad() {
   try {
     await reading.loadDirectory(true);
+    if (unmounted) return;
     const targetId =
       requestedChapterId.value ||
       reading.pendingChapterId.value ||
@@ -947,24 +985,38 @@ function handleBrightnessInput(event: Event) {
   saveReaderPreferences();
 }
 
+/** 调整正文字号，并在重排后保持相对阅读位置。 */
 function changeFontSize(delta: number) {
   const next = clampFontSize(fontSize.value + delta);
   if (next === fontSize.value) return;
+  const currentId = activeChapter.value?.id;
+  const ratio = currentReadingRatio();
   fontSize.value = next;
   saveReaderPreferences();
   void nextTick(() => {
-    if (displayMode.value === "paged") void relayout();
-    else updateScrollProgress();
+    if (displayMode.value === "paged") {
+      void relayout({ preservePosition: true });
+    } else if (currentId) {
+      applyVerticalScrollRatio(currentId, ratio);
+      updateScrollProgress();
+    }
   });
 }
 
+/** 切换正文行距，并在重排后保持相对阅读位置。 */
 function setLineHeight(value: number) {
   if (lineHeight.value === value) return;
+  const currentId = activeChapter.value?.id;
+  const ratio = currentReadingRatio();
   lineHeight.value = value;
   saveReaderPreferences();
   void nextTick(() => {
-    if (displayMode.value === "paged") void relayout();
-    else updateScrollProgress();
+    if (displayMode.value === "paged") {
+      void relayout({ preservePosition: true });
+    } else if (currentId) {
+      applyVerticalScrollRatio(currentId, ratio);
+      updateScrollProgress();
+    }
   });
 }
 
@@ -995,6 +1047,10 @@ function toggleControls() {
   if (!controlsVisible.value) activePanel.value = null;
 }
 
+/**
+ * 纵向无限流向下追加下一章；超过上限移除首章时，通过保留章节节点的前后视口坐标差
+ * 精确补偿 `scrollTop`，避免新旧章高度不等导致视口跳动。
+ */
 async function appendNextVerticalChapter() {
   if (displayMode.value !== "vertical" || loadingNextVertical.value) return;
   const last = verticalChapters.value[verticalChapters.value.length - 1];
@@ -1008,18 +1064,41 @@ async function appendNextVerticalChapter() {
   loadingNextVertical.value = true;
   try {
     const loaded = await fetchVerticalChapter(nextMeta.id);
-    if (!loaded || token !== verticalStreamToken) return;
+    if (!loaded || unmounted || token !== verticalStreamToken) return;
     if (verticalChapters.value.some((item) => item.id === loaded.id)) return;
+    const willEvict = verticalChapters.value.length >= VERTICAL_STREAM_LIMIT;
+    const element = readerElement.value;
+    let anchorId: number | undefined;
+    let anchorBeforeTop = 0;
+    if (willEvict && element) {
+      const retained = verticalChapters.value.slice(1);
+      anchorId = retained.some(
+        (item) => item.id === activeVerticalChapterId.value,
+      )
+        ? activeVerticalChapterId.value
+        : retained[0]?.id;
+      const anchorEl = anchorId
+        ? element.querySelector<HTMLElement>(`[data-chapter-id="${anchorId}"]`)
+        : null;
+      if (anchorEl) anchorBeforeTop = anchorEl.getBoundingClientRect().top;
+      else anchorId = undefined;
+    }
+
     verticalChapters.value.push(loaded);
-    if (verticalChapters.value.length > VERTICAL_STREAM_LIMIT) {
-      const element = readerElement.value;
-      const prevHeight = element?.scrollHeight ?? 0;
-      verticalChapters.value.shift();
+    if (willEvict) verticalChapters.value.shift();
+
+    if (anchorId !== undefined && element) {
       await nextTick();
-      if (element) {
-        const delta = prevHeight - element.scrollHeight;
-        if (delta > 0)
-          element.scrollTop = Math.max(0, element.scrollTop - delta);
+      if (unmounted || token !== verticalStreamToken) return;
+      const anchorEl = element.querySelector<HTMLElement>(
+        `[data-chapter-id="${anchorId}"]`,
+      );
+      if (anchorEl) {
+        const delta = anchorEl.getBoundingClientRect().top - anchorBeforeTop;
+        if (Math.abs(delta) > 0.5) {
+          element.scrollTop = Math.max(0, element.scrollTop + delta);
+          lastVerticalScrollTop = element.scrollTop;
+        }
       }
     }
   } finally {
@@ -1027,6 +1106,10 @@ async function appendNextVerticalChapter() {
   }
 }
 
+/**
+ * 纵向无限流向上前置上一章；使用保留章节节点的前后视口坐标差精确补偿 `scrollTop`，
+ * 即使同时淘汰尾章也能保证用户当前阅读位置零跳动。
+ */
 async function prependPreviousVerticalChapter() {
   if (displayMode.value !== "vertical" || loadingPrevVertical.value) return;
   const first = verticalChapters.value[0];
@@ -1040,20 +1123,39 @@ async function prependPreviousVerticalChapter() {
   loadingPrevVertical.value = true;
   try {
     const loaded = await fetchVerticalChapter(prevMeta.id);
-    if (!loaded || token !== verticalStreamToken) return;
+    if (!loaded || unmounted || token !== verticalStreamToken) return;
     if (verticalChapters.value.some((item) => item.id === loaded.id)) return;
     const element = readerElement.value;
-    const prevScrollHeight = element?.scrollHeight ?? 0;
+    const retained = verticalChapters.value.slice(0, VERTICAL_STREAM_LIMIT - 1);
+    let anchorId: number | undefined = retained.some(
+      (item) => item.id === activeVerticalChapterId.value,
+    )
+      ? activeVerticalChapterId.value
+      : first.id;
+    let anchorBeforeTop = 0;
+    const beforeEl =
+      element && anchorId !== undefined
+        ? element.querySelector<HTMLElement>(`[data-chapter-id="${anchorId}"]`)
+        : null;
+    if (beforeEl) anchorBeforeTop = beforeEl.getBoundingClientRect().top;
+    else anchorId = undefined;
+
     verticalChapters.value.unshift(loaded);
     if (verticalChapters.value.length > VERTICAL_STREAM_LIMIT) {
       verticalChapters.value.pop();
     }
     await nextTick();
-    if (element) {
-      const added = element.scrollHeight - prevScrollHeight;
-      if (added > 0) {
-        element.scrollTop += added;
-        lastVerticalScrollTop = element.scrollTop;
+    if (unmounted || token !== verticalStreamToken) return;
+    if (element && anchorId !== undefined) {
+      const afterEl = element.querySelector<HTMLElement>(
+        `[data-chapter-id="${anchorId}"]`,
+      );
+      if (afterEl) {
+        const delta = afterEl.getBoundingClientRect().top - anchorBeforeTop;
+        if (Math.abs(delta) > 0.5) {
+          element.scrollTop = Math.max(0, element.scrollTop + delta);
+          lastVerticalScrollTop = element.scrollTop;
+        }
       }
     }
   } finally {
@@ -1062,7 +1164,7 @@ async function prependPreviousVerticalChapter() {
 }
 
 function updateScrollProgress() {
-  if (displayMode.value !== "vertical") return;
+  if (displayMode.value !== "vertical" || restoringVerticalTarget) return;
   const element = readerElement.value;
   if (!element) {
     verticalProgress.value = 0;
@@ -1128,25 +1230,34 @@ function next() {
   void openChapter(nextChapter.value?.id);
 }
 
+/** 切换滚动与翻页模式，并按相对阅读进度对齐新模式的位置。 */
 function setDisplayMode(mode: DisplayMode) {
   if (displayMode.value === mode) return;
   window.clearTimeout(loadingToastTimer);
   loadingToastTimer = undefined;
   clearPagedToast();
-  persistReadingProgress(true);
+  const ratio = currentReadingRatio();
   const currentId = activeChapter.value?.id;
+  persistReadingProgress(true);
   displayMode.value = mode;
   saveReaderPreferences();
   if (mode === "paged" && currentId && currentId !== chapter.value?.id) {
-    void openChapter(currentId);
+    void openChapter(currentId, { progressRatio: ratio });
     return;
   }
   if (mode === "vertical") resetVerticalStream();
-  void nextTick(() => {
-    readerElement.value?.scrollTo({ top: 0, left: 0 });
-    lastVerticalScrollTop = 0;
-    if (mode === "paged") void relayout();
-    else updateScrollProgress();
+  void nextTick(async () => {
+    if (unmounted) return;
+    if (mode === "paged") {
+      await relayout({ progressRatio: ratio });
+      persistReadingProgress(true);
+    } else if (currentId && ratio > 0) {
+      restoreVerticalPosition(currentId, ratio);
+    } else {
+      readerElement.value?.scrollTo({ top: 0, left: 0 });
+      lastVerticalScrollTop = 0;
+      updateScrollProgress();
+    }
   });
 }
 
@@ -1180,36 +1291,57 @@ function showDirectory() {
 }
 
 async function revealCurrentChapter() {
-  if (!directoryOpen.value || reading.directoryLoading.value) return;
+  if (!directoryOpen.value || (online.value && reading.directoryLoading.value))
+    return;
   await nextTick();
   const list = directoryList.value;
   if (!list) return;
-  directoryViewportHeight.value = list.clientHeight;
-  const index = directoryRows.value.findIndex(
-    (row) => row.kind === "chapter" && row.id === activeChapter.value?.id,
-  );
-  if (index >= 0) {
-    list.scrollTop = Math.max(
-      0,
-      directoryOffsets.value[index] -
-        (list.clientHeight - DIRECTORY_CHAPTER_HEIGHT) / 2,
-    );
+  const rows = directoryRows.value;
+  let offset = 0;
+  for (const row of rows) {
+    if (row.kind === "chapter" && row.id === activeChapter.value?.id) {
+      list.scrollTop = Math.max(
+        0,
+        offset - (list.clientHeight - DIRECTORY_CHAPTER_HEIGHT) / 2,
+      );
+      break;
+    }
+    offset += row.height;
   }
-  directoryScrollTop.value = list.scrollTop;
+  handleDirectoryScroll();
 }
 
 function setDirectoryBody(element: HTMLElement | null) {
   directoryList.value = element ?? undefined;
 }
 
-function handleDirectoryScroll() {
-  const list = directoryList.value;
-  if (!list) return;
-  directoryScrollTop.value = list.scrollTop;
-  directoryViewportHeight.value = list.clientHeight;
+let verticalResizeTimer: number | undefined;
+let lastVerticalViewportWidth =
+  typeof window !== "undefined" ? window.innerWidth : 0;
+
+/** 纵向模式视口宽度变化时按当前相对比例补正滚动位置。 */
+function handleWindowResize() {
+  if (displayMode.value !== "vertical" || lockedChapter.value) return;
+  const nextWidth = window.innerWidth;
+  if (nextWidth === lastVerticalViewportWidth) return;
+  lastVerticalViewportWidth = nextWidth;
+  const currentId = activeChapter.value?.id;
+  const ratio = verticalProgress.value;
+  window.clearTimeout(verticalResizeTimer);
+  verticalResizeTimer = window.setTimeout(() => {
+    if (
+      unmounted ||
+      displayMode.value !== "vertical" ||
+      !currentId ||
+      lockedChapter.value
+    )
+      return;
+    applyVerticalScrollRatio(currentId, ratio);
+  }, 160);
 }
 
 onMounted(async () => {
+  window.addEventListener("resize", handleWindowResize);
   if (online.value) {
     if (!reading.onlineBook.value) {
       void router.replace("/remote-book");
@@ -1217,6 +1349,7 @@ onMounted(async () => {
     }
     try {
       await reading.loadDirectory();
+      if (unmounted) return;
       const saved = readReadingProgress(bookProgressKey.value);
       const savedId =
         saved && chapters.value.some((item) => item.id === saved.chapterId)
@@ -1232,15 +1365,17 @@ onMounted(async () => {
       } else if (reading.textChapter.value) {
         resetVerticalStream();
         await nextTick();
+        if (unmounted) return;
         if (displayMode.value === "vertical") {
           if (
             saved &&
             saved.chapterId === reading.textChapter.value.id &&
             saved.scrollRatio > 0
           ) {
-            applyVerticalScrollRatio(saved.chapterId, saved.scrollRatio);
+            restoreVerticalPosition(saved.chapterId, saved.scrollRatio);
+          } else {
+            updateScrollProgress();
           }
-          updateScrollProgress();
         } else {
           await relayout({
             pageIndex:
@@ -1265,15 +1400,17 @@ onMounted(async () => {
   const matchedSaved =
     saved && saved.chapterId === chapter.value.id ? saved : undefined;
   await nextTick();
+  if (unmounted) return;
   if (displayMode.value === "vertical") {
     if (matchedSaved && matchedSaved.scrollRatio > 0) {
-      applyVerticalScrollRatio(chapter.value.id, matchedSaved.scrollRatio);
+      restoreVerticalPosition(chapter.value.id, matchedSaved.scrollRatio);
+    } else {
+      updateScrollProgress();
     }
-    updateScrollProgress();
   } else {
     await relayout({ pageIndex: matchedSaved?.pageIndex });
   }
-  persistReadingProgress(true);
+  if (!unmounted) persistReadingProgress(true);
 });
 
 watch(
@@ -1319,6 +1456,7 @@ watch(
     void auth.loadAccountProfile(true);
     try {
       await reading.loadDirectory(true);
+      if (unmounted) return;
       if (
         lockedChapterId.value &&
         !findLockedTextChapter(lockedChapterId.value)
@@ -1334,11 +1472,14 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  persistReadingProgress(true);
   unmounted = true;
+  window.removeEventListener("resize", handleWindowResize);
+  window.clearTimeout(verticalResizeTimer);
+  clearVerticalRestore();
   window.clearTimeout(loadingToastTimer);
   loadingToastTimer = undefined;
   clearPagedToast();
-  persistReadingProgress(true);
   window.clearTimeout(progressSaveTimer);
   directoryOpen.value = false;
 });
@@ -1354,6 +1495,8 @@ onBeforeUnmount(() => {
     :style="readerThemeVars"
     @click="handleReaderClick"
     @scroll.passive="updateScrollProgress"
+    @wheel.passive="finishVerticalRestore"
+    @touchmove.passive="finishVerticalRestore"
   >
     <div v-if="onlineError && !lockedChapter" class="reader-error-banner" @click.stop>
       <span>{{ onlineError }}</span>
@@ -1368,7 +1511,6 @@ onBeforeUnmount(() => {
     </div>
 
     <main
-      ref="stageElement"
       class="reader-stage"
       :class="{ paged: displayMode === 'paged' && !lockedChapter }"
     >
@@ -1403,7 +1545,8 @@ onBeforeUnmount(() => {
               class="chapter-image"
               :src="part.src"
               :alt="part.alt"
-              @load="updateScrollProgress"
+              @load="handleChapterImageSettled(item.id)"
+              @error="handleChapterImageSettled(item.id)"
             />
             <p v-else class="chapter-text">{{ part.value }}</p>
           </template>
@@ -1438,6 +1581,7 @@ onBeforeUnmount(() => {
           @click.stop
         >
           <button
+            type="button"
             class="page-flip-back"
             title="返回书籍详情"
             aria-label="返回书籍详情"
@@ -1707,10 +1851,13 @@ onBeforeUnmount(() => {
     @close="directoryOpen = false"
     @scroll="handleDirectoryScroll"
   >
-    <div v-if="reading.directoryLoading.value" class="drawer-state">
+    <div v-if="online && reading.directoryLoading.value" class="drawer-state">
       <LoaderCircle class="spin" :size="24" />正在读取目录
     </div>
-    <div v-else-if="reading.directoryError.value" class="drawer-state error">
+    <div
+      v-else-if="online && reading.directoryError.value"
+      class="drawer-state error"
+    >
       <span>{{ reading.directoryError.value }}</span>
       <button type="button" @click="retryOnlineLoad">重试</button>
     </div>
@@ -1723,6 +1870,7 @@ onBeforeUnmount(() => {
         <DirectoryGroupTitle v-if="row.kind === 'volume'" :label="row.title" />
         <button
           v-else
+          type="button"
           class="directory-chapter"
           :class="{ active: row.id === activeChapter?.id }"
           @click="openChapter(row.id)"
@@ -1776,7 +1924,7 @@ onBeforeUnmount(() => {
     :profile-loading="auth.accountProfileLoading.value"
     :purchasing="purchasingChapter"
     :dark="isDark"
-    @close="purchaseTarget = null"
+    @close="clearPurchaseRequest"
     @confirm="confirmChapterPurchase"
   />
 
@@ -1801,7 +1949,7 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   overflow-x: hidden;
   background: var(--reader-bg, var(--background-color));
-  color: var(--reader-ink, var(--ink));
+  color: var(--reader-ink, var(--gray-12));
   transition:
     background-color 180ms ease,
     color 180ms ease;
@@ -1810,7 +1958,6 @@ onBeforeUnmount(() => {
   width: min(820px, 100%);
   min-height: 100%;
   margin: 0 auto;
-  /* padding: 90px 24px 104px; */
 }
 .reader-purchase-stage {
   display: grid;
@@ -1928,9 +2075,17 @@ onBeforeUnmount(() => {
   color: var(--brand-10);
   background: transparent;
   pointer-events: auto;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease;
 }
 .page-flip-back:hover {
   background: var(--brand-4);
+}
+.page-flip-back:focus-visible,
+.directory-chapter:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--brand-9) 60%, transparent);
+  outline-offset: -2px;
 }
 .page-flip-bottom-meta {
   right: max(14px, env(safe-area-inset-right));
@@ -1940,7 +2095,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   align-items: center;
   color: var(--reader-muted, var(--gray-11));
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.2;
 }
 .page-flip-bottom-meta span:first-child {
@@ -2133,12 +2288,12 @@ onBeforeUnmount(() => {
 }
 .reader-toast-enter-active {
   transition:
-    opacity 220ms ease-out,
+    opacity 250ms ease-out,
     transform 250ms linear(0, 0.36 14%, 0.78 34%, 0.97 56%, 1.02 74%, 1);
 }
 .reader-toast-leave-active {
   transition:
-    opacity 180ms ease-in,
+    opacity 200ms ease-in,
     transform 200ms ease-in;
 }
 .reader-toast-enter-from,
@@ -2233,6 +2388,8 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .reader,
   .chapter-content,
+  .page-flip-back,
+  .directory-chapter,
   .reader-toast,
   .reader-toast-enter-active,
   .reader-toast-leave-active,

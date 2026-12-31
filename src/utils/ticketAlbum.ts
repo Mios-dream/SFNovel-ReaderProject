@@ -34,7 +34,11 @@ export function parseTicketLogName(novelName: string) {
 /**
  * 聚合全部投递记录。
  *
- * 纪念编号按首次投递时间升序分配，展示顺序则按最近投递时间倒序，编号不会随排序变化。
+ * 纪念编号按完整投递时间戳升序分配，展示顺序则按最近投递时间戳倒序，
+ * 避免同一天内的多笔投递丢失先后顺序；对外保留 `YYYY-MM-DD` 日期字段。
+ *
+ * @param logs 原始月票投递记录列表。
+ * @returns 按最近投递时间倒序排列的作品列表。
  */
 export function groupTicketLogs(logs: TicketLog[]): TicketWork[] {
   const grouped = new Map<
@@ -45,11 +49,14 @@ export function groupTicketLogs(logs: TicketLog[]): TicketWork[] {
       totalTickets: number;
       firstDate: string;
       lastDate: string;
+      firstTimestamp: string;
+      lastTimestamp: string;
     }
   >();
   for (const log of logs) {
     const num = Number(log.num);
-    const date = log.logDate.slice(0, 10);
+    const timestamp = log.logDate.trim();
+    const date = timestamp.slice(0, 10);
     if (!Number.isFinite(num) || num <= 0 || !DATE_PATTERN.test(date)) continue;
     const { title, mediaType } = parseTicketLogName(log.novelName);
     if (!title) continue;
@@ -62,35 +69,48 @@ export function groupTicketLogs(logs: TicketLog[]): TicketWork[] {
         totalTickets: 0,
         firstDate: date,
         lastDate: date,
+        firstTimestamp: timestamp,
+        lastTimestamp: timestamp,
       };
       grouped.set(key, entry);
     }
     entry.totalTickets += num;
-    if (date < entry.firstDate) entry.firstDate = date;
-    if (date > entry.lastDate) entry.lastDate = date;
+    if (timestamp < entry.firstTimestamp) {
+      entry.firstTimestamp = timestamp;
+      entry.firstDate = date;
+    }
+    if (timestamp > entry.lastTimestamp) {
+      entry.lastTimestamp = timestamp;
+      entry.lastDate = date;
+    }
   }
 
   const chronological = Array.from(grouped.entries()).sort(
     ([keyA, left], [keyB, right]) =>
-      left.firstDate.localeCompare(right.firstDate) ||
+      left.firstTimestamp.localeCompare(right.firstTimestamp) ||
       left.title.localeCompare(right.title, "zh-CN") ||
       keyA.localeCompare(keyB),
   );
-  const works: TicketWork[] = chronological.map(([key, entry], index) => ({
-    key,
-    title: entry.title,
-    mediaType: entry.mediaType,
-    totalTickets: entry.totalTickets,
-    firstDate: entry.firstDate,
-    lastDate: entry.lastDate,
-    number: index + 1,
+  const works = chronological.map(([key, entry], index) => ({
+    work: {
+      key,
+      title: entry.title,
+      mediaType: entry.mediaType,
+      totalTickets: entry.totalTickets,
+      firstDate: entry.firstDate,
+      lastDate: entry.lastDate,
+      number: index + 1,
+    } satisfies TicketWork,
+    lastTimestamp: entry.lastTimestamp,
   }));
-  return works.sort(
-    (left, right) =>
-      right.lastDate.localeCompare(left.lastDate) ||
-      right.totalTickets - left.totalTickets ||
-      left.title.localeCompare(right.title, "zh-CN"),
-  );
+  return works
+    .sort(
+      (left, right) =>
+        right.lastTimestamp.localeCompare(left.lastTimestamp) ||
+        right.work.totalTickets - left.work.totalTickets ||
+        left.work.title.localeCompare(right.work.title, "zh-CN"),
+    )
+    .map((item) => item.work);
 }
 
 /** 将 `YYYY-MM-DD` 格式化为纪念票日期。 */
@@ -132,12 +152,18 @@ export function matchTicketWork(
   };
 }
 
-/** 纪念票文件名：保留标题可读性并清理系统保留字符。 */
+/**
+ * 生成纪念票导出文件名：按 Unicode 码点安全截断标题并清理系统保留字符。
+ *
+ * @param work 纪念票对应的作品信息。
+ * @param back 是否导出背面图。
+ * @returns 带 `.png` 后缀的安全文件名。
+ */
 export function ticketFileName(work: TicketWork, back = false) {
-  const safe = work.title
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
-    .trim()
+  const cleaned = work.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim();
+  const safe = Array.from(cleaned)
     .slice(0, 32)
+    .join("")
     .replace(/[. ]+$/g, "");
   const serial = String(work.number).padStart(6, "0");
   return `月票纪念票-${safe || "作品"}-No.${serial}${back ? "-背面" : ""}.png`;

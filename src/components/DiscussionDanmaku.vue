@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { computed, reactive } from "vue";
+/**
+ * 作品讨论区互动弹幕条：双轨无缝滚动展示月票投递与打赏记录。
+ */
+import { computed, reactive, watch } from "vue";
 import { Gift, Ticket } from "@lucide/vue";
 import type { BookComment } from "../types";
+import { cleanCommentText } from "./commentHelpers";
 
 const props = defineProps<{ items: BookComment[] }>();
 const failedAvatars = reactive(new Set<number>());
+
 const ticketGradients = [
   "linear-gradient(90deg, rgba(255, 255, 255, 0.18), transparent 40%), linear-gradient(90deg, #d8ab91 0%, #c89175 100%)",
   "linear-gradient(90deg, rgba(255, 255, 255, 0.2), transparent 40%), linear-gradient(90deg, #f1b170 0%, #e58b60 100%)",
@@ -15,10 +20,18 @@ const giftGradient =
   "linear-gradient(90deg, rgba(255, 255, 255, 0.24), transparent 42%), linear-gradient(90deg, #f8c95a 0%, #f2a05d 52%, #ee7b5c 100%)";
 const phases = [0.08 + Math.random() * 0.34, 0.52 + Math.random() * 0.36];
 
+watch(
+  () => props.items,
+  () => {
+    failedAvatars.clear();
+  },
+);
+
 const messages = computed(() =>
   props.items.map((comment) => {
     const kind = comment.extType === 2 ? "gift" : "ticket";
     const ticketNum = comment.ticketNum || 1;
+    const cleaned = cleanCommentText(comment.content);
     return {
       id: comment.commentId,
       avatar: comment.avatar,
@@ -38,7 +51,7 @@ const messages = computed(() =>
             ],
       text:
         kind === "gift"
-          ? comment.content || `打赏了 ${ticketNum} 火券`
+          ? cleaned || `打赏了 ${ticketNum} 火券`
           : `${comment.userName} 投了 ${ticketNum} 张月票`,
     };
   }),
@@ -156,9 +169,6 @@ function markAvatarFailed(commentId: number) {
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.01em;
-  /* text-shadow:
-    0 1px 3px rgba(45, 20, 64, 0.52),
-    0 0 10px rgba(45, 20, 64, 0.22); */
   white-space: nowrap;
 }
 .danmaku-avatar {

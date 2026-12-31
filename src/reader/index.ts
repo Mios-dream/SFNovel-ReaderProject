@@ -16,6 +16,10 @@ export type { PagedEngineCallbacks } from "./pagedEngine";
 export { paginateText } from "./paginate";
 export { renderPage } from "./renderPage";
 export { wrapLine, wrapParagraph, measureContext } from "./textLayout";
+export {
+  parseLocalChapterParts,
+  parseOnlineChapterParts,
+} from "./chapterParts";
 export type {
   ReaderChapterPart,
   ReaderPage,

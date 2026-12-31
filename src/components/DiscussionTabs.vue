@@ -1,31 +1,57 @@
 <script setup lang="ts">
+/**
+ * 评论与书评切换页签，遵循 WAI-ARIA tablist 语义并支持左右方向键切换。
+ */
+import { ref, type ComponentPublicInstance } from "vue";
 import type { DiscussionTab } from "../composables/useBookDiscussions";
 
-defineProps<{ modelValue: DiscussionTab }>();
-defineEmits<{ "update:modelValue": [tab: DiscussionTab] }>();
+const TABS: Array<{ value: DiscussionTab; label: string }> = [
+  { value: "comments", label: "评论" },
+  { value: "reviews", label: "书评" },
+];
+
+const props = defineProps<{ modelValue: DiscussionTab }>();
+const emit = defineEmits<{ "update:modelValue": [tab: DiscussionTab] }>();
+const buttons = ref<HTMLButtonElement[]>([]);
+
+/** 记录页签按钮节点，供方向键切换时移动焦点。 */
+function setTabButton(index: number, el: Element | ComponentPublicInstance | null) {
+  if (el instanceof HTMLButtonElement) buttons.value[index] = el;
+}
+
+/** 响应左右方向键切换激活页签并同步移动焦点。 */
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  const current = TABS.findIndex((item) => item.value === props.modelValue);
+  const offset = event.key === "ArrowRight" ? 1 : -1;
+  const next = (current + offset + TABS.length) % TABS.length;
+  emit("update:modelValue", TABS[next].value);
+  buttons.value[next]?.focus();
+}
 </script>
 
 <template>
-  <nav class="discussion-tabs" role="tablist" aria-label="评论类型">
+  <div
+    class="discussion-tabs"
+    role="tablist"
+    aria-label="评论类型"
+    @keydown="handleKeydown"
+  >
     <button
+      v-for="(tab, index) in TABS"
+      :key="tab.value"
+      :ref="(el) => setTabButton(index, el)"
       type="button"
       role="tab"
-      :aria-selected="modelValue === 'comments'"
-      :class="{ active: modelValue === 'comments' }"
-      @click="$emit('update:modelValue', 'comments')"
+      :aria-selected="modelValue === tab.value"
+      :tabindex="modelValue === tab.value ? 0 : -1"
+      :class="{ active: modelValue === tab.value }"
+      @click="emit('update:modelValue', tab.value)"
     >
-      评论
+      {{ tab.label }}
     </button>
-    <button
-      type="button"
-      role="tab"
-      :aria-selected="modelValue === 'reviews'"
-      :class="{ active: modelValue === 'reviews' }"
-      @click="$emit('update:modelValue', 'reviews')"
-    >
-      书评
-    </button>
-  </nav>
+  </div>
 </template>
 
 <style scoped>
@@ -59,6 +85,10 @@ defineEmits<{ "update:modelValue": [tab: DiscussionTab] }>();
 }
 .discussion-tabs button:hover:not(.active) {
   color: #62574d;
+}
+.discussion-tabs button:focus-visible {
+  outline: 2px solid var(--brand-9);
+  outline-offset: 2px;
 }
 @media (max-width: 900px) {
   .discussion-tabs {

@@ -37,7 +37,7 @@ type PickerDeskOptions = {
     novel: Novel,
     mode: MediaType,
     chapterIds: number[],
-  ) => Promise<DirectorySnapshot | undefined>;
+  ) => Promise<{ snapshot?: DirectorySnapshot; refreshError?: unknown } | undefined>;
   /** 创建下载任务；入队、提示与队列刷新都由下载域完成。 */
   enqueueDownload: (
     mode: MediaType,
@@ -72,14 +72,32 @@ export function createPickerDesk({
   const selectedChapterIds = ref<number[]>([]);
   const purchaseConfirmOpen = ref(false);
   const purchasing = ref(false);
+  /** 正在提交普通下载任务，防止双击创建重复队列项。 */
+  const submitting = ref(false);
+  /** 单调请求序号：打开或关闭弹窗时自增，防止旧作品目录晚到覆写当前弹窗。 */
+  let pickerRequestId = 0;
 
+  /** 关闭章节选择弹窗并作废在途目录加载；购章或提交下载期间禁止关闭。 */
   function closeChapterPicker() {
-    if (purchasing.value) return;
+    if (purchasing.value || submitting.value) return;
+    pickerRequestId += 1;
+    chapterLoading.value = false;
     purchaseConfirmOpen.value = false;
     chapterModalOpen.value = false;
   }
 
+  /**
+   * 打开指定作品的章节选择弹窗并拉取最新目录。
+   *
+   * 每次调用递增 `pickerRequestId`，所有 `await` 返回后先核对序号，
+   * 防止跨书切换时旧请求回填目录导致误购火券。
+   *
+   * @param novel 目标作品。
+   * @param mode 初始打开的内容形态。
+   */
   async function openChapterPicker(novel: Novel, mode: MediaType) {
+    if (purchasing.value || submitting.value) return;
+    const requestId = ++pickerRequestId;
     chapterNovel.value = novel;
     chapterMode.value = mode;
     chapterModalOpen.value = true;
@@ -95,31 +113,42 @@ export function createPickerDesk({
     try {
       if (mode === "novel") {
         const details = await loadDetail(novel, "novel").catch(() => ({}));
+        if (requestId !== pickerRequestId) return;
         chapterNovel.value = { ...novel, ...(details || {}) };
-        chapterVolumes.value = (await loadCatalog(novel, "novel")).volumes || [];
+        const volumes = (await loadCatalog(novel, "novel")).volumes || [];
+        if (requestId !== pickerRequestId) return;
+        chapterVolumes.value = volumes;
         if (auth.value.appAuthenticated) {
           const audio = await loadCatalog(novel, "audio").catch(
             () => undefined,
           );
+          if (requestId !== pickerRequestId) return;
           audioChapters.value = audio?.chapters || [];
         }
       } else if (mode === "audio") {
-        audioChapters.value = (await loadCatalog(novel, "audio")).chapters || [];
+        const chapters = (await loadCatalog(novel, "audio")).chapters || [];
+        if (requestId !== pickerRequestId) return;
+        audioChapters.value = chapters;
       } else {
         const details = await loadDetail(novel, "comic").catch(
           () => undefined,
         );
+        if (requestId !== pickerRequestId) return;
         if (details) {
           chapterNovel.value = { ...novel, ...details };
         }
-        comicChapters.value = (await loadCatalog(novel, "comic")).chapters || [];
+        const chapters = (await loadCatalog(novel, "comic")).chapters || [];
+        if (requestId !== pickerRequestId) return;
+        comicChapters.value = chapters;
       }
+      if (requestId !== pickerRequestId) return;
       selectDownloadableChapters();
     } catch (error) {
+      if (requestId !== pickerRequestId) return;
       chapterModalOpen.value = false;
       notify(nativeErrorMessage(error, "读取章节目录失败"), "error");
     } finally {
-      chapterLoading.value = false;
+      if (requestId === pickerRequestId) chapterLoading.value = false;
     }
   }
 
@@ -250,7 +279,9 @@ export function createPickerDesk({
     selectedChapterIds.value = downloadableChapterIds();
   }
 
+  /** 在“只选已解锁章节”与“清空选择”之间切换；购章或提交中锁定。 */
   function toggleUnlockedChapters() {
+    if (purchasing.value || submitting.value) return;
     const unlocked = downloadableChapterIds();
     if (!unlocked.length) return;
     const selected = new Set(selectedChapterIds.value);
@@ -260,11 +291,15 @@ export function createPickerDesk({
     selectedChapterIds.value = onlyUnlockedSelected ? [] : unlocked;
   }
 
+  /** 清空当前已勾选章节；购章或提交中锁定。 */
   function clearSelectedChapters() {
+    if (purchasing.value || submitting.value) return;
     selectedChapterIds.value = [];
   }
 
+  /** 全选或取消全选所有未下载章节；购章或提交中锁定。 */
   function toggleAllChapters() {
+    if (purchasing.value || submitting.value) return;
     const selectable = undownloadedChapterIds();
     const selected = new Set(selectedChapterIds.value);
     selectedChapterIds.value =
@@ -273,7 +308,9 @@ export function createPickerDesk({
         : selectable;
   }
 
+  /** 切换弹窗内展示的内容形态并重置勾选；购章或提交中锁定。 */
   function switchChapterMode(mode: MediaType) {
+    if (purchasing.value || submitting.value) return;
     if (mode === "novel" && !chapterVolumes.value.length) return;
     if (mode === "audio" && !audioChapters.value.length) return;
     if (mode === "comic" && !comicChapters.value.length) return;
@@ -282,10 +319,15 @@ export function createPickerDesk({
     selectedChapterIds.value = downloadableChapterIds(mode);
   }
 
+  /**
+   * 确认下载所选章节；包含未购章节时转入购买确认，否则带防重入锁直接入队。
+   */
   async function confirmChapterDownload() {
+    if (purchasing.value || submitting.value) return;
     const novel = chapterNovel.value;
-    if (!novel || !selectedChapterIds.value.length)
-      return notify("请至少选择一章");
+    const mode = chapterMode.value;
+    const chapterIds = [...selectedChapterIds.value];
+    if (!novel || !chapterIds.length) return notify("请至少选择一章");
     if (selectedLockedCount.value > 0) {
       if (!auth.value.appAuthenticated) {
         notify("购买章节需要先连接 App 登录", "warning");
@@ -296,37 +338,59 @@ export function createPickerDesk({
       void loadAccountProfile(true);
       return;
     }
+    submitting.value = true;
     try {
-      await enqueueDownload(chapterMode.value, novel, selectedChapterIds.value);
+      await enqueueDownload(mode, novel, chapterIds);
       chapterModalOpen.value = false;
     } catch (error) {
       notify(nativeErrorMessage(error, "创建下载任务失败"), "error");
+    } finally {
+      submitting.value = false;
     }
   }
 
+  /**
+   * 确认购买未购章节并入队下载。
+   *
+   * 发起购买前先对 `mode` 与 `chapterIds` 做快照，并区分「购买失败」与
+   * 「购买成功但入队失败」，避免误导用户重复扣费。
+   */
   async function confirmPurchaseAndDownload() {
     const novel = chapterNovel.value;
+    const mode = chapterMode.value;
+    const chapterIds = [...selectedChapterIds.value];
     const lockedIds = selectedLockedChapters.value.map((item) => item.id);
-    if (!novel || !lockedIds.length || purchasing.value) return;
+    if (!novel || !lockedIds.length || purchasing.value || submitting.value)
+      return;
     purchasing.value = true;
     try {
-      const snapshot = await purchaseChapters(
-        novel,
-        chapterMode.value,
-        lockedIds,
-      );
-      if (snapshot) {
-        if (chapterMode.value === "novel")
-          chapterVolumes.value = snapshot.textVolumes;
-        else if (chapterMode.value === "audio")
-          audioChapters.value = snapshot.audioChapters;
-        else comicChapters.value = snapshot.comicChapters;
+      let result:
+        | { snapshot?: DirectorySnapshot; refreshError?: unknown }
+        | undefined;
+      try {
+        result = await purchaseChapters(novel, mode, lockedIds);
+      } catch (error) {
+        notify(nativeErrorMessage(error, "购买章节失败"), "error");
+        return;
+      }
+      if (!result) return;
+      if (result.snapshot) {
+        if (mode === "novel")
+          chapterVolumes.value = result.snapshot.textVolumes;
+        else if (mode === "audio")
+          audioChapters.value = result.snapshot.audioChapters;
+        else comicChapters.value = result.snapshot.comicChapters;
       }
       purchaseConfirmOpen.value = false;
-      await enqueueDownload(chapterMode.value, novel, selectedChapterIds.value);
-      chapterModalOpen.value = false;
-    } catch (error) {
-      notify(nativeErrorMessage(error, "购买章节失败"), "error");
+      try {
+        await enqueueDownload(mode, novel, chapterIds);
+        chapterModalOpen.value = false;
+      } catch (error) {
+        notify(
+          nativeErrorMessage(error, "章节已购买，但创建下载任务失败"),
+          "error",
+        );
+      }
     } finally {
       purchasing.value = false;
     }
@@ -348,6 +412,7 @@ export function createPickerDesk({
     selectedSavedFireMoney,
     purchaseConfirmOpen,
     purchasing,
+    submitting,
     openChapterPicker,
     closeChapterPicker,
     toggleUnlockedChapters,

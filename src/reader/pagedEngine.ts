@@ -73,7 +73,6 @@ export class PagedEngine {
   private parts: ReaderChapterPart[] = [];
   private title = "";
   private readonly images = new Map<string, HTMLImageElement>();
-  private readonly failedImages = new Set<string>();
 
   private pages: ReaderPage[] = [];
   private readonly bitmaps = new Map<number, HTMLCanvasElement>();
@@ -147,18 +146,44 @@ export class PagedEngine {
   /**
    * 设置相邻章节的边界页位图。传 undefined 表示该方向没有相邻章节。
    * 预渲染由上层调用 {@link buildPageBitmap} 完成。
+   *
+   * @param previews 相邻章节的边界位图集合。
    */
   setPreviews(previews: {
     previous?: HTMLCanvasElement;
     next?: HTMLCanvasElement;
   }): void {
+    if (this.destroyed) return;
     this.previousPreview = previews.previous;
     this.nextPreview = previews.next;
     this.render();
   }
 
   /**
+   * 取消跨章提交状态并在必要时回弹到当前章节边界页。
+   *
+   * 当上层收到 `onReachStart`/`onReachEnd` 后因加载失败、遇到锁定章节或提前返回
+   * 而未调用 {@link setContent} 时，必须调用本方法恢复手势与按键响应，避免引擎锁死。
+   */
+  cancelCommit(): void {
+    if (this.destroyed) return;
+    this.committing = false;
+    if (!this.pages.length) return;
+    if (this.position < 0) {
+      this.animateTo(0, FLIP_DURATION);
+    } else if (this.position > this.pages.length - 1) {
+      this.animateTo(this.pages.length - 1, FLIP_DURATION);
+    }
+  }
+
+  /**
    * 用当前排版参数渲染指定章节的边界页位图，供跨章平滑过渡使用。
+   *
+   * 邻章插图仅装入局部缓存表（只读复用当前章节已缓存图片），不写入 `this.images`
+   * 或 `this.failedImages`，避免与 `setContent` 的 `pruneImages` 产生竞态或滞留内存。
+   *
+   * @param parts 邻章正文片段。
+   * @param title 邻章标题。
    * @param edge `first` 取首页，`last` 取末页。
    * @returns 位图；样式未就绪或无内容时返回 undefined。
    */
@@ -167,15 +192,33 @@ export class PagedEngine {
     title: string,
     edge: "first" | "last",
   ): Promise<HTMLCanvasElement | undefined> {
-    if (!this.style || !this.viewport.width) return undefined;
-    await this.loadImages(parts);
+    if (this.destroyed || !this.style || !this.viewport.width) return undefined;
+    const localImages = new Map<string, HTMLImageElement>();
+    const pendingSources = new Set<string>();
+    for (const part of parts) {
+      if (part.type !== "image") continue;
+      const cached = this.images.get(part.src);
+      if (cached) localImages.set(part.src, cached);
+      else pendingSources.add(part.src);
+    }
+    if (pendingSources.size) {
+      await Promise.all(
+        [...pendingSources].map(async (src) => {
+          try {
+            localImages.set(src, await loadImage(src));
+          } catch {
+            // 邻章预渲染的瞬时失败不污染当前章节状态。
+          }
+        }),
+      );
+    }
     if (this.destroyed || !this.style) return undefined;
     const pages = paginateText({
       parts,
       title,
       style: this.style,
       viewport: this.viewport,
-      images: this.images,
+      images: localImages,
     });
     if (!pages.length) return undefined;
     const page = edge === "first" ? pages[0] : pages[pages.length - 1];
@@ -184,9 +227,12 @@ export class PagedEngine {
 
   /**
    * 设置章节内容并重新分页。
-   * @param options.atEnd 布局完成后定位到最后一页（用于上一章回退）。
-   * @param options.preservePosition 布局完成后尽量保持当前页索引（用于尺寸变化）。
-   * @param options.adopt 复用在边界滑动时已显示的相邻章节位图，避免切换瞬间闪动。
+   *
+   * 每次重新布局会清空历史失败图片记录，允许瞬时网络或解码异常在切回/重试时恢复。
+   *
+   * @param parts 当前章节正文片段。
+   * @param title 当前章节标题。
+   * @param options 定位选项：支持定位到末页、指定页码、按比例定位、保留相对阅读位置或沿用边界位图。
    */
   async setContent(
     parts: ReaderChapterPart[],
@@ -194,6 +240,7 @@ export class PagedEngine {
     options: {
       atEnd?: boolean;
       pageIndex?: number;
+      progressRatio?: number;
       preservePosition?: boolean;
       adopt?: "previous" | "next";
     } = {},
@@ -213,7 +260,11 @@ export class PagedEngine {
     if (revision !== this.revision || this.destroyed || !this.style) return;
     this.pruneImages(parts);
 
-    const previous = Math.max(0, Math.round(this.position));
+    const previousCount = this.pages.length;
+    const previousIndex = Math.min(
+      Math.max(0, Math.round(this.position)),
+      Math.max(0, previousCount - 1),
+    );
     this.rebuildPages();
     this.bitmaps.clear();
     this.animation = undefined;
@@ -235,8 +286,18 @@ export class PagedEngine {
         Math.max(0, Math.round(options.pageIndex)),
         Math.max(0, count - 1),
       );
+    } else if (
+      typeof options.progressRatio === "number" &&
+      Number.isFinite(options.progressRatio)
+    ) {
+      const clampedRatio = Math.min(1, Math.max(0, options.progressRatio));
+      this.position =
+        count > 1 ? Math.round(clampedRatio * (count - 1)) : 0;
     } else if (options.preservePosition) {
-      this.position = Math.min(previous, Math.max(0, count - 1));
+      this.position =
+        previousCount > 1 && count > 1
+          ? Math.round((previousIndex / (previousCount - 1)) * (count - 1))
+          : 0;
     } else {
       this.position = 0;
     }
@@ -286,6 +347,9 @@ export class PagedEngine {
     this.canvas.removeEventListener("pointermove", this.handlePointerMove);
     this.canvas.removeEventListener("pointerup", this.handlePointerUp);
     this.canvas.removeEventListener("pointercancel", this.handlePointerCancel);
+    this.previousPreview = undefined;
+    this.nextPreview = undefined;
+    this.committing = false;
     this.bitmaps.clear();
     this.images.clear();
     this.pages = [];
@@ -295,11 +359,7 @@ export class PagedEngine {
   private async loadImages(parts: ReaderChapterPart[]): Promise<void> {
     const sources = new Set<string>();
     for (const part of parts) {
-      if (
-        part.type === "image" &&
-        !this.images.has(part.src) &&
-        !this.failedImages.has(part.src)
-      ) {
+      if (part.type === "image" && !this.images.has(part.src)) {
         sources.add(part.src);
       }
     }
@@ -309,13 +369,13 @@ export class PagedEngine {
         try {
           this.images.set(src, await loadImage(src));
         } catch {
-          this.failedImages.add(src);
+          // 加载失败的插图保留占位块，下次重载章节时可重新尝试。
         }
       }),
     );
   }
 
-  /** 丢弃不再被当前章节引用的已加载/失败图片，控制内存。 */
+  /** 丢弃不再被当前章节引用的已加载图片，控制内存。 */
   private pruneImages(parts: ReaderChapterPart[]): void {
     const keep = new Set<string>();
     for (const part of parts) {
@@ -323,9 +383,6 @@ export class PagedEngine {
     }
     for (const src of [...this.images.keys()]) {
       if (!keep.has(src)) this.images.delete(src);
-    }
-    for (const src of [...this.failedImages]) {
-      if (!keep.has(src)) this.failedImages.delete(src);
     }
   }
 

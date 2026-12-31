@@ -3,7 +3,7 @@
  *
  * 每种版式使用固定的逻辑坐标，预览按设备像素比缩放，导出按 2 倍缩放后输出 PNG。
  * 背景色只存一个基准色，渐变、文字、点缀色与图案都由亮度自动推导，保证对比度；
- * 封面按原比例完整绘制，不裁剪，空余区域由模糊背景填充。
+ * 封面按原比例完整绘制，不裁剪也不铺模糊背景，票面尺寸随封面比例自适应。
  */
 import type { MediaType } from "../types";
 
@@ -80,10 +80,13 @@ const COLOR_BASES: ReadonlyArray<{
   { id: "paper", label: "留白", base: "#FFFFFF" },
 ];
 
+/** 界面色块选择器使用的单个预设项。 */
 export type TicketColorPreset = {
   id: TicketColor;
   label: string;
   swatch: string;
+  /** 浅底深字配色在色块圆点上使用深色勾选图标以保证对比度。 */
+  darkCheck: boolean;
 };
 
 type TicketPalette = {
@@ -310,12 +313,17 @@ function paletteFor(color: TicketColor) {
   return PALETTES.get(color) ?? PALETTES.get("indigo")!;
 }
 
+/** 全部可选票面配色预设，包含色块渐变及勾选图标对比度提示。 */
 export const TICKET_COLORS: ReadonlyArray<TicketColorPreset> = COLOR_BASES.map(
-  (item) => ({
-    id: item.id,
-    label: item.label,
-    swatch: paletteFor(item.id).swatch,
-  }),
+  (item) => {
+    const palette = paletteFor(item.id);
+    return {
+      id: item.id,
+      label: item.label,
+      swatch: palette.swatch,
+      darkCheck: palette.light && !palette.lightInk,
+    };
+  },
 );
 
 /** 版式方向跟随封面：横向封面用横版，竖向封面用竖版。 */
@@ -380,7 +388,6 @@ type StubTitle = {
   minSize: number;
   authorSize: number;
   authorGap: number;
-  align: "left" | "center";
 };
 
 type TypeScale = {
@@ -430,17 +437,15 @@ type CardLayout = {
   };
   cover: Rect;
   coverRadius: number;
-  coverShape: "rect" | "arch";
   coverMat: number;
   /** 实际绘制封面的区域；封面容器按图片比例自适应后与 cover 不同。 */
   coverArt?: Rect;
-  /** 横向封面放在容器上方、标题落在下方色带时标记为 band。 */
+  /** 竖版短封面放在容器上方、标题落在下方色带时标记为 band。 */
   coverTitleMode?: "band";
   coverTitle: CoverTitle | null;
   badge: {
     x: number;
     y: number;
-    align: "left" | "right" | "center";
     h: number;
     style: BadgeStyle;
   };
@@ -493,209 +498,267 @@ function fields2x2(left: number, right: number, top: number): FieldSlot[] {
   ];
 }
 
+function makeCoverTitle(
+  x: number,
+  bottom: number,
+  maxWidth: number,
+  authorSize: number,
+  align: "left" | "center" = "left",
+): CoverTitle {
+  return {
+    x,
+    bottom,
+    bottomNoAuthor: bottom + 28,
+    authorBaseline: bottom + 32,
+    authorSize,
+    maxWidth,
+    maxLines: 2,
+    maxSize: 48,
+    minSize: 30,
+    align,
+  };
+}
+
+function makeStubTitle(
+  x: number,
+  firstBaseline: number,
+  maxWidth: number,
+): StubTitle {
+  return {
+    x,
+    firstBaseline,
+    maxWidth,
+    maxLines: 2,
+    maxSize: 36,
+    minSize: 24,
+    authorSize: 22,
+    authorGap: 30,
+  };
+}
+
+type PortraitLayoutSpec = {
+  height: number;
+  ticket: Rect;
+  radius: number;
+  notches?: CardLayout["notches"];
+  contentLeft: number;
+  contentRight: number;
+  headerY: number;
+  cover: Rect;
+  coverRadius: number;
+  coverMat?: number;
+  coverTitle: CoverTitle;
+  badgeX: number;
+  badgeY: number;
+  badgeStyle: BadgeStyle;
+  dividerY: number;
+  dividerStyle: DividerStyle;
+  stubTitleBaseline?: number;
+  fieldsTop: number;
+  fieldStyle: FieldStyle;
+  watermark: { x: number; y: number; r: number };
+  footerY: number;
+  sparkles?: CardLayout["sparkles"];
+};
+
+/** 按共用网格与字号比例组装竖版布局，避免 6 种样式重复声明相同字段。 */
+function createPortraitLayout(spec: PortraitLayoutSpec): CardLayout {
+  return {
+    width: 640,
+    height: spec.height,
+    ticket: spec.ticket,
+    radius: spec.radius,
+    notches: spec.notches ?? [],
+    type: TYPE,
+    header: header(spec.contentLeft, spec.headerY, spec.contentRight),
+    cover: spec.cover,
+    coverRadius: spec.coverRadius,
+    coverMat: spec.coverMat ?? 0,
+    coverTitle: spec.coverTitle,
+    badge: { x: spec.badgeX, y: spec.badgeY, h: 34, style: spec.badgeStyle },
+    divider: {
+      vertical: false,
+      pos: spec.dividerY,
+      start: spec.contentLeft,
+      end: spec.contentRight,
+      style: spec.dividerStyle,
+    },
+    stubTitle:
+      spec.stubTitleBaseline === undefined
+        ? null
+        : makeStubTitle(
+            spec.contentLeft,
+            spec.stubTitleBaseline,
+            spec.contentRight - spec.contentLeft,
+          ),
+    fields: {
+      slots: fields2x2(spec.contentLeft, spec.contentRight, spec.fieldsTop),
+      style: spec.fieldStyle,
+    },
+    watermark: spec.watermark,
+    footer: {
+      leftX: spec.contentLeft,
+      rightX: spec.contentRight,
+      y: spec.footerY,
+    },
+    sparkles: spec.sparkles ?? [],
+  };
+}
+
+type LandscapeLayoutSpec = {
+  ticket: Rect;
+  radius: number;
+  notches?: CardLayout["notches"];
+  coverRadius: number;
+  coverMat?: number;
+  coverTitleX?: number;
+  coverTitleAuthorSize?: number;
+  coverTitleAlign?: "left" | "center";
+  badgeStyle: BadgeStyle;
+  dividerStyle: DividerStyle;
+  fieldStyle: FieldStyle;
+  watermark: { x: number; y: number; r: number };
+  sparkles?: CardLayout["sparkles"];
+};
+
+/** 按共用左右分栏几何组装横版布局，保证 6 种样式的对齐基准严格一致。 */
+function createLandscapeLayout(spec: LandscapeLayoutSpec): CardLayout {
+  return {
+    width: 1140,
+    height: 640,
+    ticket: spec.ticket,
+    radius: spec.radius,
+    notches: spec.notches ?? [],
+    type: TYPE,
+    header: header(72, 78, 1076),
+    cover: { x: 72, y: 96, w: 470, h: 456 },
+    coverRadius: spec.coverRadius,
+    coverMat: spec.coverMat ?? 0,
+    coverTitle: makeCoverTitle(
+      spec.coverTitleX ?? 100,
+      494,
+      420,
+      spec.coverTitleAuthorSize ?? 24,
+      spec.coverTitleAlign ?? "left",
+    ),
+    badge: { x: 522, y: 114, h: 34, style: spec.badgeStyle },
+    divider: {
+      vertical: true,
+      pos: 590,
+      start: 80,
+      end: 568,
+      style: spec.dividerStyle,
+    },
+    stubTitle: makeStubTitle(624, 134, 452),
+    fields: {
+      slots: fields2x2(624, 1076, 329),
+      style: spec.fieldStyle,
+    },
+    watermark: spec.watermark,
+    footer: { leftX: 624, rightX: 1076, y: 570 },
+    sparkles: spec.sparkles ?? [],
+  };
+}
+
 function portraitClassic(): CardLayout {
   const notches: CardLayout["notches"] = [];
   for (let x = 104; x <= 536; x += 54) {
     notches.push({ x, y: 24, r: 10 }, { x, y: 976, r: 10 });
   }
   notches.push({ x: 44, y: 628, r: 15 }, { x: 596, y: 628, r: 15 });
-  return {
-    width: 640,
+  return createPortraitLayout({
     height: 1000,
     ticket: { x: 44, y: 24, w: 552, h: 952 },
     radius: 22,
     notches,
-    type: TYPE,
-    header: header(88, 66, 552),
+    contentLeft: 88,
+    contentRight: 552,
+    headerY: 66,
     cover: { x: 70, y: 92, w: 500, h: 508 },
     coverRadius: 16,
-    coverShape: "rect",
-    coverMat: 0,
-    coverTitle: {
-      x: 98,
-      bottom: 542,
-      bottomNoAuthor: 570,
-      authorBaseline: 574,
-      authorSize: 24,
-      maxWidth: 448,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "left",
-    },
-    badge: { x: 554, y: 108, align: "right", h: 34, style: "pill" },
-    divider: { vertical: false, pos: 628, start: 88, end: 552, style: "dashed" },
-    stubTitle: {
-      x: 88,
-      firstBaseline: 678,
-      maxWidth: 464,
-      maxLines: 2,
-      maxSize: 36,
-      minSize: 24,
-      authorSize: 22,
-      authorGap: 30,
-      align: "left",
-    },
-    fields: {
-      slots: fields2x2(88, 552, 788),
-      style: "plain",
-    },
+    coverTitle: makeCoverTitle(98, 542, 448, 24),
+    badgeX: 554,
+    badgeY: 108,
+    badgeStyle: "pill",
+    dividerY: 628,
+    dividerStyle: "dashed",
+    stubTitleBaseline: 678,
+    fieldsTop: 788,
+    fieldStyle: "plain",
     watermark: { x: 512, y: 862, r: 66 },
-    footer: { leftX: 88, rightX: 552, y: 948 },
+    footerY: 948,
     sparkles: [
       { x: 92, y: 666, r: 6, alpha: 0.4 },
       { x: 552, y: 688, r: 4, alpha: 0.32 },
       { x: 496, y: 720, r: 3, alpha: 0.24 },
     ],
-  };
+  });
 }
 
 function landscapeClassic(): CardLayout {
   const notches: CardLayout["notches"] = [];
   for (let x = 84; x <= 1056; x += 54) {
-    if (Math.abs(x - 596) < 44) continue;
+    if (Math.abs(x - 590) < 44) continue;
     notches.push({ x, y: 40, r: 10 }, { x, y: 600, r: 10 });
   }
-  notches.push({ x: 596, y: 40, r: 15 }, { x: 596, y: 600, r: 15 });
-  return {
-    width: 1140,
-    height: 640,
+  notches.push({ x: 590, y: 40, r: 15 }, { x: 590, y: 600, r: 15 });
+  return createLandscapeLayout({
     ticket: { x: 24, y: 40, w: 1092, h: 560 },
     radius: 24,
     notches,
-    type: TYPE,
-    header: header(72, 78, 1076),
-    cover: { x: 72, y: 96, w: 470, h: 456 },
     coverRadius: 18,
-    coverShape: "rect",
-    coverMat: 0,
-    coverTitle: {
-      x: 100,
-      bottom: 494,
-      bottomNoAuthor: 522,
-      authorBaseline: 526,
-      authorSize: 24,
-      maxWidth: 420,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "left",
-    },
-    badge: { x: 522, y: 114, align: "right", h: 34, style: "pill" },
-    divider: { vertical: true, pos: 590, start: 80, end: 568, style: "dashed" },
-    stubTitle: {
-      x: 624,
-      firstBaseline: 134,
-      maxWidth: 452,
-      maxLines: 2,
-      maxSize: 36,
-      minSize: 24,
-      authorSize: 22,
-      authorGap: 30,
-      align: "left",
-    },
-    fields: {
-      slots: fields2x2(624, 1076, 329),
-      style: "plain",
-    },
+    badgeStyle: "pill",
+    dividerStyle: "dashed",
+    fieldStyle: "plain",
     watermark: { x: 950, y: 392, r: 80 },
-    footer: { leftX: 624, rightX: 1076, y: 570 },
     sparkles: [
       { x: 570, y: 134, r: 5, alpha: 0.34 },
       { x: 568, y: 524, r: 4, alpha: 0.28 },
     ],
-  };
+  });
 }
 
 function portraitArchive(): CardLayout {
-  return {
-    width: 640,
+  return createPortraitLayout({
     height: 846,
     ticket: { x: 44, y: 24, w: 552, h: 798 },
     radius: 14,
-    notches: [],
-    type: TYPE,
-    header: header(88, 76, 552),
+    contentLeft: 88,
+    contentRight: 552,
+    headerY: 76,
     cover: { x: 88, y: 102, w: 464, h: 424 },
     coverRadius: 8,
-    coverShape: "rect",
     coverMat: 16,
-    coverTitle: {
-      x: 124,
-      bottom: 468,
-      bottomNoAuthor: 496,
-      authorBaseline: 500,
-      authorSize: 22,
-      maxWidth: 400,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "left",
-    },
-    badge: { x: 538, y: 112, align: "right", h: 34, style: "ribbon" },
-    divider: { vertical: false, pos: 566, start: 88, end: 552, style: "double" },
-    stubTitle: null,
-    fields: {
-      slots: fields2x2(88, 552, 632),
-      style: "boxed",
-    },
+    coverTitle: makeCoverTitle(124, 468, 400, 22),
+    badgeX: 538,
+    badgeY: 112,
+    badgeStyle: "ribbon",
+    dividerY: 566,
+    dividerStyle: "double",
+    fieldsTop: 632,
+    fieldStyle: "boxed",
     watermark: { x: 518, y: 566, r: 34 },
-    footer: { leftX: 88, rightX: 552, y: 792 },
-    sparkles: [],
-  };
+    footerY: 792,
+  });
 }
 
 function landscapeArchive(): CardLayout {
-  return {
-    width: 1140,
-    height: 640,
+  return createLandscapeLayout({
     ticket: { x: 24, y: 32, w: 1092, h: 576 },
     radius: 14,
-    notches: [],
-    type: TYPE,
-    header: header(72, 78, 1076),
-    cover: { x: 72, y: 96, w: 470, h: 456 },
     coverRadius: 8,
-    coverShape: "rect",
     coverMat: 14,
-    coverTitle: {
-      x: 106,
-      bottom: 494,
-      bottomNoAuthor: 522,
-      authorBaseline: 526,
-      authorSize: 22,
-      maxWidth: 420,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "left",
-    },
-    badge: { x: 522, y: 114, align: "right", h: 34, style: "ribbon" },
-    divider: { vertical: true, pos: 590, start: 80, end: 568, style: "double" },
-    stubTitle: {
-      x: 624,
-      firstBaseline: 134,
-      maxWidth: 452,
-      maxLines: 2,
-      maxSize: 36,
-      minSize: 24,
-      authorSize: 22,
-      authorGap: 30,
-      align: "left",
-    },
-    fields: {
-      slots: fields2x2(624, 1076, 329),
-      style: "boxed",
-    },
+    coverTitleX: 106,
+    coverTitleAuthorSize: 22,
+    badgeStyle: "ribbon",
+    dividerStyle: "double",
+    fieldStyle: "boxed",
     watermark: { x: 1016, y: 496, r: 44 },
-    footer: { leftX: 624, rightX: 1076, y: 570 },
-    sparkles: [],
-  };
+  });
 }
 
 function portraitAurora(): CardLayout {
-  return {
-    width: 640,
+  return createPortraitLayout({
     height: 1000,
     ticket: { x: 32, y: 28, w: 576, h: 944 },
     radius: 30,
@@ -703,195 +766,89 @@ function portraitAurora(): CardLayout {
       { x: 32, y: 628, r: 14 },
       { x: 608, y: 628, r: 14 },
     ],
-    type: TYPE,
-    header: header(84, 70, 556),
+    contentLeft: 84,
+    contentRight: 556,
+    headerY: 70,
     cover: { x: 68, y: 98, w: 504, h: 500 },
     coverRadius: 26,
-    coverShape: "rect",
-    coverMat: 0,
-    coverTitle: {
-      x: 96,
-      bottom: 540,
-      bottomNoAuthor: 568,
-      authorBaseline: 572,
-      authorSize: 24,
-      maxWidth: 448,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "left",
-    },
-    badge: { x: 548, y: 116, align: "right", h: 34, style: "glass" },
-    divider: { vertical: false, pos: 628, start: 84, end: 556, style: "glow" },
-    stubTitle: {
-      x: 84,
-      firstBaseline: 674,
-      maxWidth: 472,
-      maxLines: 2,
-      maxSize: 36,
-      minSize: 24,
-      authorSize: 22,
-      authorGap: 30,
-      align: "left",
-    },
-    fields: {
-      slots: fields2x2(84, 556, 786),
-      style: "glass",
-    },
+    coverTitle: makeCoverTitle(96, 540, 448, 24),
+    badgeX: 548,
+    badgeY: 116,
+    badgeStyle: "glass",
+    dividerY: 628,
+    dividerStyle: "glow",
+    stubTitleBaseline: 674,
+    fieldsTop: 786,
+    fieldStyle: "glass",
     watermark: { x: 512, y: 884, r: 56 },
-    footer: { leftX: 84, rightX: 556, y: 946 },
-    sparkles: [],
-  };
+    footerY: 946,
+  });
 }
 
 function landscapeAurora(): CardLayout {
-  return {
-    width: 1140,
-    height: 640,
+  return createLandscapeLayout({
     ticket: { x: 28, y: 28, w: 1084, h: 584 },
     radius: 28,
     notches: [
       { x: 590, y: 28, r: 14 },
       { x: 590, y: 612, r: 14 },
     ],
-    type: TYPE,
-    header: header(72, 78, 1076),
-    cover: { x: 72, y: 96, w: 470, h: 456 },
     coverRadius: 24,
-    coverShape: "rect",
-    coverMat: 0,
-    coverTitle: {
-      x: 100,
-      bottom: 494,
-      bottomNoAuthor: 522,
-      authorBaseline: 526,
-      authorSize: 24,
-      maxWidth: 420,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "left",
-    },
-    badge: { x: 522, y: 114, align: "right", h: 34, style: "glass" },
-    divider: { vertical: true, pos: 590, start: 80, end: 568, style: "glow" },
-    stubTitle: {
-      x: 624,
-      firstBaseline: 134,
-      maxWidth: 452,
-      maxLines: 2,
-      maxSize: 36,
-      minSize: 24,
-      authorSize: 22,
-      authorGap: 30,
-      align: "left",
-    },
-    fields: {
-      slots: fields2x2(624, 1076, 329),
-      style: "glass",
-    },
+    badgeStyle: "glass",
+    dividerStyle: "glow",
+    fieldStyle: "glass",
     watermark: { x: 1008, y: 476, r: 54 },
-    footer: { leftX: 624, rightX: 1076, y: 570 },
-    sparkles: [],
-  };
+  });
 }
 
 function portraitStarry(): CardLayout {
-  return {
-    width: 640,
+  return createPortraitLayout({
     height: 900,
     ticket: { x: 44, y: 36, w: 552, h: 828 },
     radius: 26,
-    notches: [],
-    type: TYPE,
-    header: header(92, 86, 548),
-    cover: { x: 84, y: 96, w: 472, h: 440 },
+    contentLeft: 92,
+    contentRight: 548,
+    headerY: 82,
+    cover: { x: 84, y: 108, w: 472, h: 428 },
     coverRadius: 24,
-    coverShape: "rect",
-    coverMat: 0,
-    coverTitle: {
-      x: 320,
-      bottom: 478,
-      bottomNoAuthor: 506,
-      authorBaseline: 510,
-      authorSize: 22,
-      maxWidth: 420,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "center",
-    },
-    badge: { x: 530, y: 114, align: "right", h: 34, style: "capsule" },
-    divider: { vertical: false, pos: 566, start: 92, end: 548, style: "star" },
-    stubTitle: null,
-    fields: {
-      slots: fields2x2(92, 548, 639),
-      style: "centered",
-    },
+    coverTitle: makeCoverTitle(320, 478, 420, 22, "center"),
+    badgeX: 530,
+    badgeY: 126,
+    badgeStyle: "capsule",
+    dividerY: 566,
+    dividerStyle: "star",
+    fieldsTop: 639,
+    fieldStyle: "centered",
     watermark: { x: 536, y: 782, r: 40 },
-    footer: { leftX: 92, rightX: 548, y: 836 },
+    footerY: 836,
     sparkles: [
       { x: 66, y: 150, r: 4, alpha: 0.42 },
       { x: 574, y: 260, r: 4, alpha: 0.36 },
       { x: 74, y: 470, r: 4, alpha: 0.32 },
       { x: 570, y: 520, r: 3, alpha: 0.3 },
     ],
-  };
+  });
 }
 
 function landscapeStarry(): CardLayout {
-  return {
-    width: 1140,
-    height: 640,
+  return createLandscapeLayout({
     ticket: { x: 28, y: 32, w: 1084, h: 576 },
     radius: 26,
-    notches: [],
-    type: TYPE,
-    header: header(72, 78, 1076),
-    cover: { x: 72, y: 96, w: 470, h: 456 },
     coverRadius: 24,
-    coverShape: "rect",
-    coverMat: 0,
-    coverTitle: {
-      x: 100,
-      bottom: 494,
-      bottomNoAuthor: 522,
-      authorBaseline: 526,
-      authorSize: 22,
-      maxWidth: 420,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "left",
-    },
-    badge: { x: 522, y: 114, align: "right", h: 34, style: "capsule" },
-    divider: { vertical: true, pos: 590, start: 80, end: 568, style: "star" },
-    stubTitle: {
-      x: 624,
-      firstBaseline: 134,
-      maxWidth: 452,
-      maxLines: 2,
-      maxSize: 36,
-      minSize: 24,
-      authorSize: 22,
-      authorGap: 30,
-      align: "left",
-    },
-    fields: {
-      slots: fields2x2(624, 1076, 329),
-      style: "centered",
-    },
+    coverTitleAuthorSize: 22,
+    badgeStyle: "capsule",
+    dividerStyle: "star",
+    fieldStyle: "centered",
     watermark: { x: 1010, y: 506, r: 48 },
-    footer: { leftX: 624, rightX: 1076, y: 570 },
     sparkles: [
       { x: 60, y: 150, r: 4, alpha: 0.45 },
       { x: 58, y: 470, r: 3, alpha: 0.3 },
     ],
-  };
+  });
 }
 
 function portraitRipple(): CardLayout {
-  return {
-    width: 640,
+  return createPortraitLayout({
     height: 1000,
     ticket: { x: 40, y: 24, w: 560, h: 952 },
     radius: 38,
@@ -899,101 +856,43 @@ function portraitRipple(): CardLayout {
       { x: 40, y: 622, r: 15 },
       { x: 600, y: 622, r: 15 },
     ],
-    type: TYPE,
-    header: header(84, 68, 556),
+    contentLeft: 84,
+    contentRight: 556,
+    headerY: 68,
     cover: { x: 70, y: 98, w: 500, h: 492 },
     coverRadius: 30,
-    coverShape: "rect",
-    coverMat: 0,
-    coverTitle: {
-      x: 98,
-      bottom: 532,
-      bottomNoAuthor: 560,
-      authorBaseline: 564,
-      authorSize: 24,
-      maxWidth: 448,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "left",
-    },
-    badge: { x: 544, y: 116, align: "right", h: 34, style: "capsule" },
-    divider: { vertical: false, pos: 622, start: 84, end: 556, style: "wave" },
-    stubTitle: {
-      x: 84,
-      firstBaseline: 670,
-      maxWidth: 472,
-      maxLines: 2,
-      maxSize: 36,
-      minSize: 24,
-      authorSize: 22,
-      authorGap: 30,
-      align: "left",
-    },
-    fields: {
-      slots: fields2x2(84, 556, 786),
-      style: "soft",
-    },
+    coverTitle: makeCoverTitle(98, 532, 448, 24),
+    badgeX: 544,
+    badgeY: 116,
+    badgeStyle: "capsule",
+    dividerY: 622,
+    dividerStyle: "wave",
+    stubTitleBaseline: 670,
+    fieldsTop: 786,
+    fieldStyle: "soft",
     watermark: { x: 512, y: 884, r: 56 },
-    footer: { leftX: 84, rightX: 556, y: 946 },
-    sparkles: [],
-  };
+    footerY: 946,
+  });
 }
 
 function landscapeRipple(): CardLayout {
-  return {
-    width: 1140,
-    height: 640,
+  return createLandscapeLayout({
     ticket: { x: 24, y: 28, w: 1092, h: 584 },
     radius: 38,
     notches: [
       { x: 590, y: 28, r: 15 },
       { x: 590, y: 612, r: 15 },
     ],
-    type: TYPE,
-    header: header(72, 78, 1076),
-    cover: { x: 72, y: 96, w: 470, h: 456 },
     coverRadius: 30,
-    coverShape: "rect",
-    coverMat: 0,
-    coverTitle: {
-      x: 100,
-      bottom: 494,
-      bottomNoAuthor: 522,
-      authorBaseline: 526,
-      authorSize: 24,
-      maxWidth: 420,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "left",
-    },
-    badge: { x: 522, y: 114, align: "right", h: 34, style: "capsule" },
-    divider: { vertical: true, pos: 590, start: 80, end: 568, style: "wave" },
-    stubTitle: {
-      x: 624,
-      firstBaseline: 134,
-      maxWidth: 452,
-      maxLines: 2,
-      maxSize: 36,
-      minSize: 24,
-      authorSize: 22,
-      authorGap: 30,
-      align: "left",
-    },
-    fields: {
-      slots: fields2x2(624, 1076, 329),
-      style: "soft",
-    },
+    badgeStyle: "capsule",
+    dividerStyle: "wave",
+    fieldStyle: "soft",
     watermark: { x: 1016, y: 484, r: 54 },
-    footer: { leftX: 624, rightX: 1076, y: 570 },
-    sparkles: [],
-  };
+  });
 }
 
 function portraitBrocade(): CardLayout {
-  return {
-    width: 640,
+  return createPortraitLayout({
     height: 1000,
     ticket: { x: 40, y: 24, w: 560, h: 952 },
     radius: 12,
@@ -1001,96 +900,41 @@ function portraitBrocade(): CardLayout {
       { x: 40, y: 628, r: 15 },
       { x: 600, y: 628, r: 15 },
     ],
-    type: TYPE,
-    header: header(90, 70, 550),
+    contentLeft: 90,
+    contentRight: 550,
+    headerY: 70,
     cover: { x: 76, y: 96, w: 488, h: 496 },
     coverRadius: 10,
-    coverShape: "rect",
-    coverMat: 0,
-    coverTitle: {
-      x: 320,
-      bottom: 534,
-      bottomNoAuthor: 562,
-      authorBaseline: 566,
-      authorSize: 24,
-      maxWidth: 420,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "center",
-    },
-    badge: { x: 540, y: 114, align: "right", h: 34, style: "plaque" },
-    divider: { vertical: false, pos: 628, start: 90, end: 550, style: "ornate" },
-    stubTitle: {
-      x: 90,
-      firstBaseline: 678,
-      maxWidth: 460,
-      maxLines: 2,
-      maxSize: 36,
-      minSize: 24,
-      authorSize: 22,
-      authorGap: 30,
-      align: "left",
-    },
-    fields: {
-      slots: fields2x2(90, 550, 788),
-      style: "rule",
-    },
+    coverTitle: makeCoverTitle(320, 534, 420, 24, "center"),
+    badgeX: 540,
+    badgeY: 114,
+    badgeStyle: "plaque",
+    dividerY: 628,
+    dividerStyle: "ornate",
+    stubTitleBaseline: 678,
+    fieldsTop: 788,
+    fieldStyle: "rule",
     watermark: { x: 530, y: 884, r: 28 },
-    footer: { leftX: 90, rightX: 550, y: 948 },
-    sparkles: [],
-  };
+    footerY: 948,
+  });
 }
 
 function landscapeBrocade(): CardLayout {
-  return {
-    width: 1140,
-    height: 640,
+  return createLandscapeLayout({
     ticket: { x: 24, y: 32, w: 1092, h: 576 },
     radius: 12,
     notches: [
       { x: 590, y: 32, r: 15 },
       { x: 590, y: 608, r: 15 },
     ],
-    type: TYPE,
-    header: header(72, 78, 1076),
-    cover: { x: 72, y: 96, w: 470, h: 456 },
     coverRadius: 10,
-    coverShape: "rect",
-    coverMat: 0,
-    coverTitle: {
-      x: 307,
-      bottom: 494,
-      bottomNoAuthor: 522,
-      authorBaseline: 526,
-      authorSize: 24,
-      maxWidth: 420,
-      maxLines: 2,
-      maxSize: 48,
-      minSize: 30,
-      align: "center",
-    },
-    badge: { x: 522, y: 114, align: "right", h: 34, style: "plaque" },
-    divider: { vertical: true, pos: 590, start: 80, end: 568, style: "ornate" },
-    stubTitle: {
-      x: 624,
-      firstBaseline: 134,
-      maxWidth: 452,
-      maxLines: 2,
-      maxSize: 36,
-      minSize: 24,
-      authorSize: 22,
-      authorGap: 30,
-      align: "left",
-    },
-    fields: {
-      slots: fields2x2(624, 1076, 329),
-      style: "rule",
-    },
+    coverTitleX: 307,
+    coverTitleAlign: "center",
+    badgeStyle: "plaque",
+    dividerStyle: "ornate",
+    fieldStyle: "rule",
     watermark: { x: 1024, y: 504, r: 36 },
-    footer: { leftX: 624, rightX: 1076, y: 570 },
-    sparkles: [],
-  };
+  });
 }
 
 function cardLayout(style: TicketStyle, orientation: TicketOrientation): CardLayout {
@@ -1128,6 +972,8 @@ function cardLayout(style: TicketStyle, orientation: TicketOrientation): CardLay
 
 const PORTRAIT_COVER_MAX_HEIGHT = 760;
 const PORTRAIT_MAT_COVER_MAX_HEIGHT = 720;
+/** 横版封面宽高比上限，防止超宽图导致导出画布宽度突破 GPU 纹理限制。 */
+const LANDSCAPE_MAX_COVER_ASPECT = 2.5;
 /** 封面标题叠在图上时，封面高度至少是标题区高度的多少倍。 */
 const COVER_TITLE_OVERLAY_RATIO = 1.75;
 
@@ -1155,13 +1001,13 @@ function adaptCoverTitle(
   let maxWidth: number;
   if (cfg.align === "center") {
     x = container.x + container.w / 2;
-    maxWidth = Math.min(cfg.maxWidth, container.w - 48);
+    maxWidth = Math.max(40, Math.min(cfg.maxWidth, container.w - 48));
   } else {
     const left = cfg.x - base.cover.x;
     x = container.x + left;
-    maxWidth = Math.min(
-      cfg.maxWidth,
-      container.w - left - Math.max(16, left - 8),
+    maxWidth = Math.max(
+      40,
+      Math.min(cfg.maxWidth, container.w - left - Math.max(16, left - 8)),
     );
   }
   return {
@@ -1181,12 +1027,7 @@ function adaptBadge(
 ): CardLayout["badge"] {
   const baseBottom = base.cover.y + base.cover.h;
   const containerBottom = container.y + container.h;
-  let x = badge.x;
-  if (badge.align === "right") {
-    x = container.x + container.w - (base.cover.x + base.cover.w - badge.x);
-  } else if (badge.align === "center") {
-    x = container.x + container.w / 2;
-  }
+  const x = container.x + container.w - (base.cover.x + base.cover.w - badge.x);
   let y = badge.y;
   const topOffset = badge.y - base.cover.y;
   const bottomOffset = baseBottom - badge.y;
@@ -1199,8 +1040,11 @@ function adaptBadge(
 }
 
 /**
- * 按封面实际比例计算封面容器：不裁剪、不铺模糊背景。
- * 竖版票面高度随容器伸缩；横版票面固定，容器在封面区域内按比例缩放并居中。
+ * 按封面实际比例计算封面容器：不裁剪、不铺模糊背景，并将派生尺寸取整。
+ *
+ * 竖版票面高度随容器伸缩，短封面统一启用底部标题色带（含带衬边典藏版式），
+ * 且仅下移位于封面底边之下的星芒与缺口；横版票面固定高度并按上限 `2.5` 的
+ * 宽高比向右展开宽度。
  */
 function resolveLayout(
   style: TicketStyle,
@@ -1215,50 +1059,35 @@ function resolveLayout(
 
   const mat = base.coverMat;
   const matPad = mat * 2;
-  const zone = coverTitleZone(base);
+  const zone = Math.round(coverTitleZone(base));
   let band = false;
 
   if (orientation === "portrait") {
-    let container: Rect;
-    let art: Rect;
-    if (mat > 0) {
-      let w = base.cover.w - matPad;
-      let h = w / aspect;
-      if (h > PORTRAIT_MAT_COVER_MAX_HEIGHT) {
-        h = PORTRAIT_MAT_COVER_MAX_HEIGHT;
-        w = h * aspect;
-      }
-      const containerW = w + matPad;
-      const x = base.cover.x + (base.cover.w - containerW) / 2;
-      container = { x, y: base.cover.y, w: containerW, h: h + matPad };
-      art = { x: x + mat, y: base.cover.y + mat, w, h };
-    } else {
-      let w = base.cover.w;
-      let h = w / aspect;
-      if (h > PORTRAIT_COVER_MAX_HEIGHT) {
-        h = PORTRAIT_COVER_MAX_HEIGHT;
-        w = h * aspect;
-      }
-      if (base.coverShape === "arch" && h < w * 0.5) h = w * 0.5;
-      container = {
-        x: base.cover.x + (base.cover.w - w) / 2,
-        y: base.cover.y,
-        w,
-        h,
-      };
-      if (base.coverTitle && h < zone * COVER_TITLE_OVERLAY_RATIO) {
-        band = true;
-        container.h = h + zone + 14;
-      }
-      art = { x: container.x, y: base.cover.y, w, h };
+    const maxHeight =
+      mat > 0 ? PORTRAIT_MAT_COVER_MAX_HEIGHT : PORTRAIT_COVER_MAX_HEIGHT;
+    let w = base.cover.w - matPad;
+    let h = w / aspect;
+    if (h > maxHeight) {
+      h = maxHeight;
+      w = h * aspect;
     }
+    w = Math.round(w);
+    h = Math.round(h);
+    if (base.coverTitle && h < zone * COVER_TITLE_OVERLAY_RATIO) {
+      band = true;
+    }
+    const containerW = w + matPad;
+    const containerH = h + matPad + (band ? zone + 14 : 0);
+    const x = Math.round(base.cover.x + (base.cover.w - containerW) / 2);
+    const container: Rect = { x, y: base.cover.y, w: containerW, h: containerH };
+    const art: Rect = { x: x + mat, y: base.cover.y + mat, w, h };
 
-    const dy = container.h - base.cover.h;
+    const dy = Math.round(container.h - base.cover.h);
     const baseBottom = base.cover.y + base.cover.h;
     return {
       ...base,
-      height: base.height + dy,
-      ticket: { ...base.ticket, h: base.ticket.h + dy },
+      height: Math.round(base.height + dy),
+      ticket: { ...base.ticket, h: Math.round(base.ticket.h + dy) },
       notches: base.notches.map((notch) =>
         notch.y >= baseBottom ? { ...notch, y: notch.y + dy } : notch,
       ),
@@ -1279,10 +1108,9 @@ function resolveLayout(
       },
       watermark: { ...base.watermark, y: base.watermark.y + dy },
       footer: { ...base.footer, y: base.footer.y + dy },
-      sparkles: base.sparkles.map((sparkle) => ({
-        ...sparkle,
-        y: sparkle.y + dy,
-      })),
+      sparkles: base.sparkles.map((sparkle) =>
+        sparkle.y >= baseBottom ? { ...sparkle, y: sparkle.y + dy } : sparkle,
+      ),
     };
   }
 
@@ -1295,17 +1123,18 @@ function resolveLayout(
           h: base.cover.h - matPad,
         }
       : base.cover;
-  // 横版票面的封面始终撑满内容高度，较宽的封面按比例向右展开，
+  // 横版票面的封面始终撑满内容高度，较宽的封面按比例向右展开（宽高比上限 2.5），
   // 票面同步加宽，避免封面上下留出大块空白。
   const h = region.h;
-  let w = h * aspect;
-  if (base.coverShape === "arch" && w > h * 2) w = h * 2;
-  if (base.coverTitle && h < zone * COVER_TITLE_OVERLAY_RATIO) band = true;
+  const w = Math.round(h * Math.min(aspect, LANDSCAPE_MAX_COVER_ASPECT));
   const containerW = w + matPad;
-  const extra = Math.max(0, containerW - base.cover.w);
-  const containerH = h + matPad + (band ? zone + 14 : 0);
+  const extra = Math.round(Math.max(0, containerW - base.cover.w));
+  const containerH = h + matPad;
   const container: Rect = {
-    x: extra > 0 ? base.cover.x : base.cover.x + (base.cover.w - containerW) / 2,
+    x:
+      extra > 0
+        ? base.cover.x
+        : Math.round(base.cover.x + (base.cover.w - containerW) / 2),
     y: base.cover.y,
     w: containerW,
     h: containerH,
@@ -1336,13 +1165,12 @@ function resolveLayout(
   const coverRight = base.cover.x + base.cover.w;
   return {
     ...base,
-    width: base.width + extra,
-    ticket: { ...base.ticket, w: base.ticket.w + extra },
+    width: Math.round(base.width + extra),
+    ticket: { ...base.ticket, w: Math.round(base.ticket.w + extra) },
     notches,
     header: { ...base.header, pillRight: base.header.pillRight + extra },
     cover: container,
     coverArt: art,
-    coverTitleMode: band ? "band" : undefined,
     coverTitle: base.coverTitle
       ? adaptCoverTitle(base.coverTitle, base, container)
       : null,
@@ -1363,10 +1191,7 @@ function resolveLayout(
     },
     sparkles: base.sparkles.map((sparkle) => ({
       ...sparkle,
-      x:
-        sparkle.x > coverRight - 12
-          ? sparkle.x + extra
-          : sparkle.x,
+      x: sparkle.x > coverRight - 12 ? sparkle.x + extra : sparkle.x,
     })),
   };
 }
@@ -1392,23 +1217,20 @@ function roundedRectPath(
   ctx.closePath();
 }
 
-function coverPath(
+/** 按 Unicode 码点安全截断文本并追加省略号，避免切开 Emoji 代理对。 */
+function truncateWithEllipsis(
   ctx: CanvasRenderingContext2D,
-  rect: Rect,
-  radius: number,
-  shape: "rect" | "arch",
+  text: string,
+  maxWidth: number,
 ) {
-  if (shape === "arch") {
-    const r = rect.w / 2;
-    ctx.beginPath();
-    ctx.moveTo(rect.x, rect.y + rect.h);
-    ctx.lineTo(rect.x, rect.y + r);
-    ctx.arc(rect.x + r, rect.y + r, r, Math.PI, 0);
-    ctx.lineTo(rect.x + rect.w, rect.y + rect.h);
-    ctx.closePath();
-    return;
+  const chars = Array.from(text);
+  while (
+    chars.length > 1 &&
+    ctx.measureText(`${chars.join("")}…`).width > maxWidth
+  ) {
+    chars.pop();
   }
-  roundedRectPath(ctx, rect.x, rect.y, rect.w, rect.h, radius);
+  return `${chars.join("")}…`;
 }
 
 function fitSingleLine(
@@ -1417,10 +1239,7 @@ function fitSingleLine(
   maxWidth: number,
 ) {
   if (ctx.measureText(text).width <= maxWidth) return text;
-  let result = text;
-  while (result.length > 1 && ctx.measureText(`${result}…`).width > maxWidth)
-    result = result.slice(0, -1);
-  return `${result}…`;
+  return truncateWithEllipsis(ctx, text, maxWidth);
 }
 
 /** 字段值优先缩小字号完整显示日期与编号，仍放不下时才省略。 */
@@ -1475,7 +1294,11 @@ function balanceWrappedLines(lines: string[]) {
   return balanced;
 }
 
-/** 自动缩小字号，让标题在指定行数内完整显示；仍放不下时末行省略。 */
+/**
+ * 自动缩小字号，让标题在指定行数内完整显示；仍放不下时对所有回退行钳位宽度并在末行省略。
+ *
+ * 实际折行宽度取 `Math.min(maxWidth, wrapWidth)`，防止窄封面下按全局 420px 折行导致右侧裁切。
+ */
 function fitWrappedText(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -1487,10 +1310,11 @@ function fitWrappedText(
   family = SERIF,
   wrapWidth = maxWidth,
 ) {
+  const effectiveWrap = Math.max(1, Math.min(maxWidth, wrapWidth));
   const clean = text.replace(/\s+/g, " ").trim() || "未命名作品";
   for (let size = maxSize; size >= minSize; size -= 2) {
     ctx.font = `${weight} ${size}px ${family}`;
-    const raw = breakLines(ctx, clean, wrapWidth);
+    const raw = breakLines(ctx, clean, effectiveWrap);
     const lines =
       raw.length <= maxLines ? balanceWrappedLines(raw) : raw;
     if (
@@ -1501,12 +1325,17 @@ function fitWrappedText(
     }
   }
   ctx.font = `${weight} ${minSize}px ${family}`;
-  const raw = breakLines(ctx, clean, wrapWidth);
+  const raw = breakLines(ctx, clean, effectiveWrap);
   const lines = (
     raw.length <= maxLines ? balanceWrappedLines(raw) : raw
   ).slice(0, maxLines);
-  const lastIndex = lines.length - 1;
-  lines[lastIndex] = fitSingleLine(ctx, lines[lastIndex], maxWidth);
+  for (let index = 0; index < lines.length; index += 1) {
+    const isTruncatedLast =
+      index === lines.length - 1 && raw.length > maxLines;
+    lines[index] = isTruncatedLast
+      ? truncateWithEllipsis(ctx, lines[index], maxWidth)
+      : fitSingleLine(ctx, lines[index], maxWidth);
+  }
   return { lines, size: minSize, lineHeight: minSize * 1.24 };
 }
 
@@ -1574,12 +1403,11 @@ function paintArtwork(
   clipRect: Rect,
   drawRect: Rect,
   radius: number,
-  shape: "rect" | "arch",
   palette: TicketPalette,
   data: TicketCardData,
 ) {
   ctx.save();
-  coverPath(ctx, clipRect, radius, shape);
+  roundedRectPath(ctx, clipRect.x, clipRect.y, clipRect.w, clipRect.h, radius);
   ctx.clip();
   const fallback = ctx.createLinearGradient(
     clipRect.x,
@@ -1610,7 +1438,7 @@ function paintArtwork(
     ctx.fillText(
       first,
       clipRect.x + clipRect.w / 2,
-      clipRect.y + clipRect.h * (shape === "arch" ? 0.58 : 0.5) - fontSize * 0.08,
+      clipRect.y + clipRect.h * 0.5 - fontSize * 0.08,
     );
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
@@ -2305,6 +2133,7 @@ function paintCoverTitle(
   palette: TicketPalette,
   style: TicketStyle,
   band: boolean,
+  onLightMat: boolean,
 ) {
   const family = style === "aurora" || style === "ripple" ? SANS : SERIF;
   const weight = style === "aurora" ? 800 : 700;
@@ -2322,21 +2151,28 @@ function paintCoverTitle(
   const bottom = data.author ? cfg.bottom : cfg.bottomNoAuthor;
   ctx.save();
   ctx.font = `${weight} ${fitted.size}px ${family}`;
-  ctx.fillStyle = band ? palette.ink : COVER_INK;
+  ctx.fillStyle = band
+    ? onLightMat
+      ? "#2f2722"
+      : palette.ink
+    : COVER_INK;
   ctx.textAlign = cfg.align === "center" ? "center" : "left";
   if (!band) {
     ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
     ctx.shadowBlur = 12;
   }
   fitted.lines.forEach((line, index) => {
-    const baseline = bottom - (fitted.lines.length - 1 - index) * fitted.lineHeight;
+    const baseline =
+      bottom - (fitted.lines.length - 1 - index) * fitted.lineHeight;
     ctx.fillText(line, cfg.x, baseline);
   });
   ctx.shadowBlur = 0;
   if (data.author) {
     ctx.font = `500 ${cfg.authorSize}px ${SANS}`;
     ctx.fillStyle = band
-      ? softInk(palette, 0.72)
+      ? onLightMat
+        ? "rgba(47, 39, 34, 0.72)"
+        : softInk(palette, 0.72)
       : withAlpha(COVER_INK, 0.84);
     ctx.fillText(
       fitSingleLine(ctx, data.author, cfg.maxWidth),
@@ -2374,7 +2210,14 @@ function paintCover(
     style === "aurora" || band ? "rgba(0, 0, 0, 0.45)" : "rgba(0, 0, 0, 0.36)";
   ctx.shadowBlur = style === "aurora" ? 28 : mat > 0 ? 22 : 24;
   ctx.shadowOffsetY = mat > 0 ? 9 : 12;
-  coverPath(ctx, container, layout.coverRadius, layout.coverShape);
+  roundedRectPath(
+    ctx,
+    container.x,
+    container.y,
+    container.w,
+    container.h,
+    layout.coverRadius,
+  );
   ctx.fillStyle =
     mat > 0 ? mixColor("#fbf4e7", palette.base, 0.06) : palette.deep;
   ctx.fill();
@@ -2382,7 +2225,14 @@ function paintCover(
 
   if (mat > 0) {
     ctx.save();
-    coverPath(ctx, container, layout.coverRadius, layout.coverShape);
+    roundedRectPath(
+      ctx,
+      container.x,
+      container.y,
+      container.w,
+      container.h,
+      layout.coverRadius,
+    );
     ctx.clip();
     const frame = ctx.createLinearGradient(
       container.x,
@@ -2403,53 +2253,78 @@ function paintCover(
     mat > 0 ? art : container,
     art,
     mat > 0 ? Math.max(2, layout.coverRadius - 3) : layout.coverRadius,
-    layout.coverShape,
     palette,
     data,
   );
 
   if (layout.coverTitle) {
-    const titleBox = mat > 0 ? art : container;
+    const clipBox = mat > 0 && !band ? art : container;
+    const clipRadius =
+      mat > 0 && !band
+        ? Math.max(2, layout.coverRadius - 3)
+        : layout.coverRadius;
     ctx.save();
-    coverPath(
+    roundedRectPath(
       ctx,
-      mat > 0 ? art : container,
-      mat > 0 ? Math.max(2, layout.coverRadius - 3) : layout.coverRadius,
-      layout.coverShape,
+      clipBox.x,
+      clipBox.y,
+      clipBox.w,
+      clipBox.h,
+      clipRadius,
     );
     ctx.clip();
     if (band) {
-      ctx.fillStyle = withAlpha(palette.ink, 0.16);
-      ctx.fillRect(container.x, art.y + art.h, container.w, 1.2);
+      ctx.fillStyle = withAlpha(mat > 0 ? "#2f2722" : palette.ink, 0.16);
+      ctx.fillRect(
+        container.x,
+        art.y + art.h + (mat > 0 ? mat : 0),
+        container.w,
+        1.2,
+      );
     } else {
-      const shadeY = titleBox.y + titleBox.h * (style === "brocade" ? 0.42 : 0.36);
+      const shadeY =
+        clipBox.y + clipBox.h * (style === "brocade" ? 0.42 : 0.36);
       const shade = ctx.createLinearGradient(
         0,
         shadeY,
         0,
-        titleBox.y + titleBox.h,
+        clipBox.y + clipBox.h,
       );
       shade.addColorStop(0, "rgba(8, 7, 22, 0)");
       shade.addColorStop(0.55, "rgba(8, 7, 22, 0.48)");
       shade.addColorStop(1, "rgba(8, 9, 24, 0.93)");
       ctx.fillStyle = shade;
       ctx.fillRect(
-        titleBox.x,
+        clipBox.x,
         shadeY,
-        titleBox.w,
-        titleBox.y + titleBox.h - shadeY,
+        clipBox.w,
+        clipBox.y + clipBox.h - shadeY,
       );
     }
-    paintCoverTitle(ctx, layout.coverTitle, data, palette, style, band);
+    paintCoverTitle(ctx, layout.coverTitle, data, palette, style, band, mat > 0);
     ctx.restore();
   }
 
   if (mat > 0) {
-    coverPath(ctx, container, layout.coverRadius, layout.coverShape);
+    roundedRectPath(
+      ctx,
+      container.x,
+      container.y,
+      container.w,
+      container.h,
+      layout.coverRadius,
+    );
     ctx.strokeStyle = withAlpha(palette.accent, 0.65);
     ctx.lineWidth = 1.4;
     ctx.stroke();
-    coverPath(ctx, art, Math.max(2, layout.coverRadius - 3), "rect");
+    roundedRectPath(
+      ctx,
+      art.x,
+      art.y,
+      art.w,
+      art.h,
+      Math.max(2, layout.coverRadius - 3),
+    );
     ctx.strokeStyle = withAlpha(palette.accent, 0.35);
     ctx.lineWidth = 1;
     ctx.stroke();
@@ -2470,33 +2345,50 @@ function paintCover(
         ? withAlpha(mixColor(palette.base, "#000000", 0.3), 0.6)
         : shiftedColor(palette.base, 90, 0.8, 25),
     );
-    coverPath(ctx, container, layout.coverRadius, layout.coverShape);
+    roundedRectPath(
+      ctx,
+      container.x,
+      container.y,
+      container.w,
+      container.h,
+      layout.coverRadius,
+    );
     ctx.strokeStyle = grad;
     ctx.lineWidth = 1.8;
     ctx.stroke();
   } else if (style === "starry") {
-    coverPath(ctx, container, layout.coverRadius, layout.coverShape);
+    roundedRectPath(
+      ctx,
+      container.x,
+      container.y,
+      container.w,
+      container.h,
+      layout.coverRadius,
+    );
     ctx.strokeStyle = withAlpha(palette.accent, 0.7);
     ctx.lineWidth = 1.8;
     ctx.stroke();
-    const inset = layout.coverShape === "arch" ? 8 : 7;
-    const inner = {
-      x: container.x + inset,
-      y: container.y + inset,
-      w: container.w - inset * 2,
-      h: container.h - inset * 2,
-    };
-    coverPath(
+    const inset = 7;
+    roundedRectPath(
       ctx,
-      inner,
-      layout.coverShape === "arch" ? inner.w / 2 : layout.coverRadius - inset,
-      layout.coverShape,
+      container.x + inset,
+      container.y + inset,
+      container.w - inset * 2,
+      container.h - inset * 2,
+      layout.coverRadius - inset,
     );
     ctx.strokeStyle = withAlpha(palette.ink, 0.2);
     ctx.lineWidth = 1;
     ctx.stroke();
   } else if (style === "ripple") {
-    coverPath(ctx, container, layout.coverRadius, layout.coverShape);
+    roundedRectPath(
+      ctx,
+      container.x,
+      container.y,
+      container.w,
+      container.h,
+      layout.coverRadius,
+    );
     ctx.strokeStyle = withAlpha(palette.ink, 0.22);
     ctx.lineWidth = 2;
     ctx.stroke();
@@ -2559,13 +2451,9 @@ function paintBadge(
   const serif = badgeStyle === "plaque" || badgeStyle === "ribbon";
   ctx.save();
   ctx.font = `${serif ? 600 : 500} ${layout.type.badge}px ${serif ? SERIF : SANS}`;
-  const width = Math.ceil(ctx.measureText(text).width) + (badgeStyle === "plaque" ? 34 : 30);
-  const x =
-    layout.badge.align === "right"
-      ? layout.badge.x - width
-      : layout.badge.align === "center"
-        ? layout.badge.x - width / 2
-        : layout.badge.x;
+  const width =
+    Math.ceil(ctx.measureText(text).width) + (badgeStyle === "plaque" ? 34 : 30);
+  const x = layout.badge.x - width;
   const y = layout.badge.y;
   const h = layout.badge.h;
 
@@ -2829,15 +2717,10 @@ function paintDivider(
     ctx.strokeStyle = withAlpha(palette.ink, 0.48);
     dividerLine(ctx, layout);
     ctx.setLineDash([]);
-    for (const [dx, dy] of [
-      [divider.start - 12, divider.pos],
-      [divider.end + 12, divider.pos],
-    ] as const) {
-      if (divider.vertical) {
-        fillDiamond(ctx, dx, dy - 12, 6, withAlpha(palette.ink, 0.55));
-      } else {
-        fillDiamond(ctx, dx, dy, 6, withAlpha(palette.ink, 0.55));
-      }
+    for (const value of [divider.start - 12, divider.end + 12]) {
+      const px = divider.vertical ? divider.pos : value;
+      const py = divider.vertical ? value : divider.pos;
+      fillDiamond(ctx, px, py, 6, withAlpha(palette.ink, 0.55));
     }
   } else if (divider.style === "double") {
     ctx.lineWidth = 1.2;
@@ -2872,12 +2755,9 @@ function paintDivider(
     ctx.lineWidth = 1.3;
     dividerLine(ctx, layout);
     drawSparkle(ctx, cx, cy, 7.5, withAlpha(palette.accent, 0.9));
-    for (const [ex, ey] of [
-      [divider.start, divider.pos],
-      [divider.end, divider.pos],
-    ] as const) {
-      const px = divider.vertical ? divider.pos : ex;
-      const py = divider.vertical ? ey : divider.pos;
+    for (const value of [divider.start, divider.end]) {
+      const px = divider.vertical ? divider.pos : value;
+      const py = divider.vertical ? value : divider.pos;
       ctx.beginPath();
       ctx.arc(px, py, 2.6, 0, Math.PI * 2);
       ctx.fillStyle = withAlpha(palette.accent, 0.7);
@@ -2951,7 +2831,7 @@ function paintStubTitle(
   ctx.save();
   ctx.font = `700 ${fitted.size}px ${SERIF}`;
   ctx.fillStyle = palette.ink;
-  ctx.textAlign = cfg.align === "center" ? "center" : "left";
+  ctx.textAlign = "left";
   let lastBaseline = cfg.firstBaseline;
   fitted.lines.forEach((line, index) => {
     lastBaseline = cfg.firstBaseline + index * fitted.lineHeight;
@@ -3385,7 +3265,7 @@ function wrapQuoteParagraph(
   return balanceQuoteLines(ctx, text, maxWidth, greedy.length) ?? greedy;
 }
 
-/** 语录保留用户换行并自动缩小字号；超出最大行数时末行省略。 */
+/** 语录保留用户换行并自动缩小字号；超出最大行数或最大高度时按码点省略末行。 */
 function fitQuoteLines(
   ctx: CanvasRenderingContext2D,
   paragraphs: string[],
@@ -3393,9 +3273,11 @@ function fitQuoteLines(
   maxLines: number,
   maxSize: number,
   minSize: number,
+  maxTotalHeight: number,
 ): QuoteBlock {
   for (let size = maxSize; size >= minSize; size -= 1) {
     ctx.font = `600 ${size}px ${SERIF}`;
+    const lineHeight = Math.round(size * 1.62);
     const lines: string[] = [];
     let overflow = false;
     for (const paragraph of paragraphs) {
@@ -3408,24 +3290,31 @@ function fitQuoteLines(
       }
       if (overflow) break;
     }
-    if (!overflow) return { lines, size, lineHeight: Math.round(size * 1.62) };
+    if (!overflow && lines.length * lineHeight <= maxTotalHeight) {
+      return { lines, size, lineHeight };
+    }
   }
   ctx.font = `600 ${minSize}px ${SERIF}`;
+  const lineHeight = Math.round(minSize * 1.62);
+  const maxVisibleLines = Math.max(
+    1,
+    Math.min(maxLines, Math.floor(maxTotalHeight / lineHeight) || 1),
+  );
   const collected: string[] = [];
   for (const paragraph of paragraphs) {
     for (const line of wrapQuoteParagraph(ctx, paragraph, maxWidth)) {
       collected.push(line);
     }
   }
-  const lines = collected.slice(0, maxLines);
-  if (collected.length > maxLines && lines.length) {
-    let last = `${lines[lines.length - 1]}…`;
-    while (last.length > 1 && ctx.measureText(last).width > maxWidth) {
-      last = `${last.slice(0, -2)}…`;
-    }
-    lines[lines.length - 1] = last;
+  const lines = collected.slice(0, maxVisibleLines);
+  if (collected.length > maxVisibleLines && lines.length) {
+    lines[lines.length - 1] = truncateWithEllipsis(
+      ctx,
+      lines[lines.length - 1],
+      maxWidth,
+    );
   }
-  return { lines, size: minSize, lineHeight: Math.round(minSize * 1.62) };
+  return { lines, size: minSize, lineHeight };
 }
 
 function paintBackBody(
@@ -3443,6 +3332,7 @@ function paintBackBody(
   const cx = (left + right) / 2;
   const top = layout.header.brandY + (landscape ? 52 : 56);
   const bottom = layout.footer.y - 38;
+  const availableHeight = Math.max(120, bottom - top);
   const centerY = (top + bottom) / 2;
   const paragraphs = data.quote ? quoteParagraphs(data.quote) : [];
   const seal = (r: number, y: number) =>
@@ -3476,24 +3366,27 @@ function paintBackBody(
     const maxWidth = landscape
       ? Math.min(640, contentWidth * 0.72)
       : contentWidth - 8;
-    const fitted = fitQuoteLines(
-      ctx,
-      paragraphs,
-      maxWidth,
-      landscape ? 3 : 5,
-      landscape ? 30 : 34,
-      landscape ? 20 : 22,
-    );
     const sealR = landscape ? 26 : 30;
     const gapSeal = landscape ? 18 : 22;
     const gapAttr = landscape ? 16 : 22;
     const gapRule = landscape ? 22 : 28;
     const attrSize = landscape ? 16 : 17;
     const attrHeight = Math.round(attrSize * 1.2);
+    const fixedHeight =
+      sealR * 2 + gapSeal + gapAttr + attrHeight + gapRule + 10;
+    const maxLinesHeight = Math.max(48, availableHeight - fixedHeight);
+    const fitted = fitQuoteLines(
+      ctx,
+      paragraphs,
+      maxWidth,
+      landscape ? 3 : 5,
+      landscape ? 30 : 34,
+      landscape ? 16 : 18,
+      maxLinesHeight,
+    );
     const linesHeight = fitted.lineHeight * fitted.lines.length;
-    const blockHeight =
-      sealR * 2 + gapSeal + linesHeight + gapAttr + attrHeight + gapRule + 10;
-    const blockTop = Math.round(centerY - blockHeight / 2);
+    const blockHeight = fixedHeight + linesHeight;
+    const blockTop = Math.max(top, Math.round(centerY - blockHeight / 2));
     const quoteTop = blockTop + sealR * 2 + gapSeal;
 
     seal(sealR, blockTop + sealR);
@@ -3525,28 +3418,45 @@ function paintBackBody(
     const maxWidth = landscape
       ? Math.min(620, contentWidth * 0.7)
       : contentWidth - 32;
-    const title = fitWrappedText(
+    const authorSize = landscape ? 16 : 17;
+    const authorHeight = Math.round(authorSize * 1.2);
+    const fixedHeight =
+      sealR * 2 +
+      gapSeal +
+      (data.author ? gapAuthor + authorHeight : 0) +
+      gapRule +
+      10;
+    const maxTitleHeight = Math.max(48, availableHeight - fixedHeight);
+    let title = fitWrappedText(
       ctx,
       data.title,
       maxWidth,
       2,
       landscape ? 34 : 38,
-      landscape ? 24 : 26,
+      landscape ? 20 : 22,
       700,
       SERIF,
       maxWidth,
     );
-    const authorSize = landscape ? 16 : 17;
-    const authorHeight = Math.round(authorSize * 1.2);
+    while (
+      title.lineHeight * title.lines.length > maxTitleHeight &&
+      title.size > 18
+    ) {
+      title = fitWrappedText(
+        ctx,
+        data.title,
+        maxWidth,
+        2,
+        title.size - 2,
+        18,
+        700,
+        SERIF,
+        maxWidth,
+      );
+    }
     const titleHeight = title.lineHeight * title.lines.length;
-    const blockHeight =
-      sealR * 2 +
-      gapSeal +
-      titleHeight +
-      (data.author ? gapAuthor + authorHeight : 0) +
-      gapRule +
-      10;
-    const blockTop = Math.round(centerY - blockHeight / 2);
+    const blockHeight = fixedHeight + titleHeight;
+    const blockTop = Math.max(top, Math.round(centerY - blockHeight / 2));
     const titleTop = blockTop + sealR * 2 + gapSeal;
 
     seal(sealR, blockTop + sealR);
@@ -3634,7 +3544,11 @@ export function paintTicket(
   ctx.restore();
 }
 
-/** 绘制纪念票背面：与正面同尺寸、同配色与样式，展示语录或作品印章。 */
+/**
+ * 绘制纪念票背面：与正面同尺寸、同配色与样式，展示语录或作品印章。
+ *
+ * 背面全宽展示页脚（横版以 `header.brandX` 为左基准）且不绘制正面分割线处的装饰星芒。
+ */
 export function paintTicketBack(
   ctx: CanvasRenderingContext2D,
   data: TicketCardData,
@@ -3652,20 +3566,14 @@ export function paintTicketBack(
   ctx.textBaseline = "alphabetic";
 
   paintSurface(ctx, layout, palette, style);
-  if (style === "classic" || style === "starry") {
-    for (const sparkle of layout.sparkles) {
-      drawSparkle(
-        ctx,
-        sparkle.x,
-        sparkle.y,
-        sparkle.r,
-        withAlpha(style === "starry" ? palette.accent : palette.ink, sparkle.alpha),
-      );
-    }
-  }
   paintHeader(ctx, layout, palette, data, style, data.numberLabel);
   paintBackBody(ctx, layout, palette, data, style, orientation);
-  paintFooter(ctx, layout, palette, style);
+  paintFooter(
+    ctx,
+    { ...layout, footer: { ...layout.footer, leftX: layout.header.brandX } },
+    palette,
+    style,
+  );
   paintFrame(ctx, layout, palette, style);
   paintNotches(ctx, layout);
   ctx.restore();

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/**
+ * 布尔值下拉选择框：用于设置页二选一配置，支持键盘上下键与 Esc 关闭。
+ */
 import { Check, ChevronDown } from "@lucide/vue";
 import { computed, onBeforeUnmount, onMounted, ref, useId } from "vue";
 
@@ -21,16 +24,29 @@ const trigger = ref<HTMLButtonElement>();
 const menu = ref<HTMLElement>();
 const open = ref(false);
 const menuId = useId();
+let focusFrame: number | undefined;
 const selectedLabel = computed(
   () =>
     props.options.find((option) => option.value === props.modelValue)?.label ??
     "",
 );
 
+/** 取消待执行的选项聚焦帧回调，避免卸载或关闭后操作空节点。 */
+function cancelFocusFrame() {
+  if (focusFrame !== undefined) {
+    cancelAnimationFrame(focusFrame);
+    focusFrame = undefined;
+  }
+}
+
+/** 打开下拉菜单，并在下一帧将焦点落到当前选中项。 */
 function openMenu() {
   if (open.value) return;
   open.value = true;
-  requestAnimationFrame(() => {
+  cancelFocusFrame();
+  focusFrame = requestAnimationFrame(() => {
+    focusFrame = undefined;
+    if (!open.value) return;
     const selectedIndex = props.options.findIndex(
       (option) => option.value === props.modelValue,
     );
@@ -38,7 +54,12 @@ function openMenu() {
   });
 }
 
+/**
+ * 关闭下拉菜单。
+ * @param restoreFocus 是否将焦点归还触发按钮。
+ */
 function closeMenu(restoreFocus = false) {
+  cancelFocusFrame();
   open.value = false;
   if (restoreFocus) trigger.value?.focus();
 }
@@ -95,9 +116,10 @@ function handleFocusOut(event: FocusEvent) {
 }
 
 onMounted(() => document.addEventListener("pointerdown", handlePointerDown));
-onBeforeUnmount(() =>
-  document.removeEventListener("pointerdown", handlePointerDown),
-);
+onBeforeUnmount(() => {
+  cancelFocusFrame();
+  document.removeEventListener("pointerdown", handlePointerDown);
+});
 </script>
 
 <template>

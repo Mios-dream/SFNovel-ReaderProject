@@ -1,4 +1,4 @@
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { computed, ref } from "vue";
 import type {
   Chapter,
@@ -9,7 +9,7 @@ import type {
   OnlineTextChapter,
   MediaType,
 } from "../../types";
-import { nativeErrorMessage } from "../../utils/native";
+import { localAssetSource, nativeErrorMessage } from "../../utils/native";
 import type { Notify } from "../../composables/useToast";
 
 type OnlineDeskOptions = {
@@ -221,6 +221,16 @@ export function createOnlineDesk({
     audioTrackRequests.clear();
   }
 
+  /**
+   * 准备进入在线阅读或切换内容形态。
+   *
+   * 每次准备都无条件递增章节/音轨请求序号并复位加载标志，使旧请求自然淘汰，
+   * 避免切书或切媒体类型时把加载状态永久锁死。
+   *
+   * @param book 目标作品。
+   * @param mode 目标内容形态。
+   * @param chapterId 可选的初始章节编号。
+   */
   function prepareOnlineReading(
     book: Novel,
     mode: MediaType,
@@ -240,10 +250,12 @@ export function createOnlineDesk({
       clearChapterCaches();
       directoryLoading.value = false;
       directoryRequestId += 1;
-      textOpenRequest += 1;
-      comicOpenRequest += 1;
-      audioOpenRequest += 1;
     }
+    textOpenRequest += 1;
+    comicOpenRequest += 1;
+    audioOpenRequest += 1;
+    chapterLoading.value = false;
+    audioTrackLoading.value = false;
     onlineBook.value = book;
     onlineMode.value = mode;
     pendingChapterId.value = chapterId;
@@ -387,7 +399,7 @@ export function createOnlineDesk({
         );
         return {
           ...payload,
-          images: payload.images.map((path) => convertFileSrc(path)),
+          images: payload.images.map((path) => localAssetSource(path) || path),
         };
       },
     );
@@ -405,13 +417,20 @@ export function createOnlineDesk({
 
   /**
    * 购买指定章节并刷新目录与账户余额。
-   * 失败时抛出原始错误，由调用方决定提示文案。
+   *
+   * 已存在进行中的购章请求时直接忽略重入；失败时抛出原始错误，由调用方决定提示文案。
+   *
+   * @param book 目标作品。
+   * @param mode 内容形态。
+   * @param chapterIds 待购买的章节编号列表。
+   * @returns 购买后刷新的目录快照；无有效章节或正在购买中时返回 `undefined`。
    */
   async function purchaseChapters(
     book: Novel,
     mode: MediaType,
     chapterIds: number[],
-  ) {
+  ): Promise<{ snapshot?: DirectorySnapshot; refreshError?: unknown } | undefined> {
+    if (purchasingChapters.value) return undefined;
     const uniqueIds = [...new Set(chapterIds.filter((id) => id > 0))];
     if (!uniqueIds.length) return undefined;
     purchasingChapters.value = true;
@@ -428,27 +447,37 @@ export function createOnlineDesk({
         comicChapterCache.delete(id);
         audioTrackCache.delete(id);
       }
-      const key = directoryKey(book, mode);
-      const snapshot = await loadDirectorySnapshot(book, mode, true, true);
-      if (
-        onlineBook.value &&
-        directoryKey(onlineBook.value, onlineMode.value) === key
-      ) {
-        textVolumes.value = snapshot.textVolumes;
-        audioChapters.value = snapshot.audioChapters;
-        comicChapters.value = snapshot.comicChapters;
-        loadedDirectoryKey = key;
-      }
       void refreshAccountProfile();
-      return snapshot;
+      const key = directoryKey(book, mode);
+      try {
+        const snapshot = await loadDirectorySnapshot(book, mode, true, true);
+        if (
+          onlineBook.value &&
+          directoryKey(onlineBook.value, onlineMode.value) === key
+        ) {
+          textVolumes.value = snapshot.textVolumes;
+          audioChapters.value = snapshot.audioChapters;
+          comicChapters.value = snapshot.comicChapters;
+          loadedDirectoryKey = key;
+        }
+        return { snapshot };
+      } catch (refreshError) {
+        return { refreshError };
+      }
     } finally {
       purchasingChapters.value = false;
     }
   }
 
+  /**
+   * 打开在线文字章节；新的打开请求通过递增序号淘汰旧请求，不因加载中阻塞切换。
+   *
+   * @param chapterId 目标章节编号。
+   * @param silent 为 `true` 时失败不弹轻提示。
+   */
   async function openOnlineTextChapter(chapterId: number, silent = false) {
     const book = onlineBook.value;
-    if (!book || chapterLoading.value) return;
+    if (!book) return;
     const generation = cacheGeneration;
     const request = ++textOpenRequest;
     chapterLoading.value = true;
@@ -498,15 +527,19 @@ export function createOnlineDesk({
           comicId: book.novelId,
           chapterId,
           chapterTitle: chapter?.title || `章节 ${chapterId}`,
-          sourcePath: book.sourcePath,
         });
       },
     );
   }
 
+  /**
+   * 打开在线漫画章节；新请求通过递增序号接管结果，避免在途请求阻塞切章。
+   *
+   * @param chapterId 目标漫画章节编号。
+   */
   async function openOnlineComicChapter(chapterId: number) {
     const book = onlineBook.value;
-    if (!book || chapterLoading.value) return;
+    if (!book) return;
     const generation = cacheGeneration;
     const request = ++comicOpenRequest;
     chapterLoading.value = true;
@@ -544,10 +577,19 @@ export function createOnlineDesk({
     );
   }
 
+  /**
+   * 加载在线有声轨道；新请求通过递增序号覆盖旧请求，命中当前轨道时同样作废旧请求。
+   *
+   * @param chapterId 目标有声章节编号。
+   * @param play 是否同步更新待播章节编号。
+   * @returns 加载完成的轨道信息；被新请求取代或失败时返回 `undefined`。
+   */
   async function loadOnlineAudioTrack(chapterId: number, play = false) {
     const book = onlineBook.value;
-    if (!book || audioTrackLoading.value) return undefined;
+    if (!book) return undefined;
     if (audioTrack.value?.id === chapterId) {
+      audioOpenRequest += 1;
+      audioTrackLoading.value = false;
       if (play) pendingChapterId.value = chapterId;
       return audioTrack.value;
     }
@@ -592,7 +634,6 @@ export function createOnlineDesk({
     prepareOnlineReading,
     primeOnlineDirectory,
     loadDirectory,
-    loadDirectorySnapshot,
     pickerCatalog,
     purchaseChapters,
     openOnlineTextChapter,

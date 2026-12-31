@@ -35,6 +35,7 @@ const emit = defineEmits<{ close: []; scroll: [] }>();
 
 const titleId = useId();
 
+/** 将抽屉滚动容器节点回传给需要接管滚动的调用方。 */
 function setBody(element: Element | ComponentPublicInstance | null) {
   props.bodyRef?.(element instanceof HTMLElement ? element : null);
 }
@@ -226,6 +227,10 @@ function setBody(element: Element | ComponentPublicInstance | null) {
   }
   .drawer--end .drawer-handle {
     display: block;
+  }
+  /* 窄屏变为贴底抽屉后不再贴近状态栏，移除顶部安全区留白。 */
+  .drawer--end .drawer-header {
+    padding-top: 0;
   }
 }
 </style>

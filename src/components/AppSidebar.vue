@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/**
+ * 应用主导航侧栏（窄屏下切换为底部导航栏），承接一级视图切换、设置与账号入口。
+ */
 import {
   BookMarked,
   BookOpen,
@@ -7,9 +10,8 @@ import {
   Compass,
   LibraryBig,
   Settings2,
-  Sparkles,
 } from "@lucide/vue";
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import type { AuthStatus, UserProfile, ViewName } from "../types";
 
 const props = defineProps<{
@@ -19,13 +21,18 @@ const props = defineProps<{
   auth: AuthStatus;
   profile?: UserProfile;
 }>();
-// 侧栏仅负责导航和登录入口，页面数据通过 props 展示。
 const emit = defineEmits<{
   navigate: [view: ViewName];
   account: [];
   settings: [];
 }>();
 const avatarFailed = ref(false);
+
+const accountLabel = computed(
+  () =>
+    props.profile?.nickName ||
+    (props.auth.authenticated ? "已登录 SF 账号" : "登录 SF 账号"),
+);
 
 watch(
   () => props.profile?.avatar,
@@ -41,22 +48,28 @@ watch(
       <span class="brand-mark"><BookOpen :size="22" /></span
       ><span>SF Novel Flow</span>
     </div>
-    <nav>
+    <nav aria-label="主导航">
       <button
+        type="button"
         :class="{ active: active === 'discover' }"
+        :aria-current="active === 'discover' ? 'page' : undefined"
         @click="emit('navigate', 'discover')"
       >
         <Compass :size="19" />发现小说
       </button>
       <button
+        type="button"
         :class="{ active: active === 'bookshelf' }"
+        :aria-current="active === 'bookshelf' ? 'page' : undefined"
         @click="emit('navigate', 'bookshelf')"
       >
         <BookMarked :size="19" />我的书架
         <span v-if="bookshelfCount" class="count">{{ bookshelfCount }}</span>
       </button>
       <button
+        type="button"
         :class="{ active: active === 'library' }"
+        :aria-current="active === 'library' ? 'page' : undefined"
         @click="emit('navigate', 'library')"
       >
         <LibraryBig :size="19" />本地书库
@@ -64,19 +77,22 @@ watch(
       </button>
     </nav>
     <div class="sidebar-bottom">
-      <div class="mini-card">
-        <Sparkles :size="17" /><span
-          >本地优先<br /><small>数据仅保存在此设备</small></span
-        >
-      </div>
       <button
+        type="button"
         class="settings-button"
-        title="设置"
+        title="应用设置"
+        aria-label="应用设置"
         @click="emit('settings')"
       >
         <Settings2 :size="20" /><span>应用设置</span>
       </button>
-      <button class="account-button" @click="emit('account')">
+      <button
+        type="button"
+        class="account-button"
+        :title="accountLabel"
+        :aria-label="accountLabel"
+        @click="emit('account')"
+      >
         <span
           v-if="auth.authenticated && profile?.avatar && !avatarFailed"
           class="account-avatar"
@@ -87,10 +103,7 @@ watch(
             @error="avatarFailed = true"
           />
         </span>
-        <CircleUserRound v-else :size="20" /><span>{{
-          profile?.nickName ||
-          (auth.authenticated ? "已登录 SF 账号" : "登录 SF 账号")
-        }}</span
+        <CircleUserRound v-else :size="20" /><span>{{ accountLabel }}</span
         ><ChevronRight :size="16" />
       </button>
     </div>
@@ -114,18 +127,18 @@ watch(
   align-items: center;
   gap: 10px;
   padding: 0 4px 28px;
-  color: var(--theme-color-dark);
+  color: var(--brand-10);
   font-family: KaTongFont, "Microsoft YaHei", sans-serif;
-  font-size: 21px;
+  font-size: 20px;
 }
 .brand-mark {
   display: grid;
   width: 36px;
   height: 36px;
   border-radius: 13px;
-  color: #fff;
-  background: var(--theme-color);
-  box-shadow: 0 7px 14px #e2946440;
+  color: var(--on-brand);
+  background: var(--brand-9);
+  box-shadow: 0 7px 14px color-mix(in srgb, var(--brand-9) 28%, transparent);
   place-items: center;
 }
 nav {
@@ -134,58 +147,49 @@ nav {
 }
 nav button,
 .account-button {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 11px 12px;
   border: 0;
   border-radius: 12px;
-  color: #96746c;
+  color: var(--gray-11);
   background: transparent;
   font-size: 14px;
   text-align: left;
-  transition: 0.2s;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease;
 }
 nav button:hover,
 .account-button:hover {
-  color: var(--theme-color-dark);
-  background: #fff1e9;
+  color: var(--brand-11);
+  background: var(--brand-3);
 }
 nav button.active {
-  color: var(--theme-color-dark);
-  background: #fbe0d0;
-  box-shadow: inset 3px 0 0 var(--theme-color);
+  color: var(--brand-11);
+  background: var(--brand-4);
+  box-shadow: inset 3px 0 0 var(--brand-9);
   font-weight: 600;
+}
+nav button:focus-visible,
+.settings-button:focus-visible,
+.account-button:focus-visible {
+  outline: 2px solid var(--brand-9);
+  outline-offset: 2px;
 }
 .count {
   margin-left: auto;
   padding: 2px 6px;
   border-radius: 6px;
-  color: #9b573e;
-  background: #f5c1a5;
-  font: 11px monospace;
+  color: var(--brand-11);
+  background: var(--brand-6);
+  font: 12px monospace;
+  line-height: 1.2;
 }
 .sidebar-bottom {
   margin-top: auto;
-}
-.mini-card {
-  display: flex;
-  gap: 12px;
-  padding: 11px 12px;
-  border: 1px solid #f5d8c8;
-  border-radius: 13px;
-  color: #8b665d;
-  background: rgba(255, 242, 233, 0.78);
-  font-size: 12px;
-}
-.mini-card svg {
-  margin: auto 0;
-  flex: 0 0 auto;
-  color: var(--theme-color);
-}
-.mini-card small {
-  color: #b18a7d;
-  font-size: 10px;
 }
 .account-button {
   width: 100%;
@@ -206,15 +210,20 @@ nav button.active {
   gap: 8px;
   margin-top: 12px;
   padding: 10px 12px;
-  border: 1px solid #f1c8b3;
+  border: 1px solid var(--brand-6);
   border-radius: 12px;
-  color: #9b573e;
-  background: #fff7f2;
+  color: var(--brand-11);
+  background: var(--brand-2);
   font-size: 14px;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease,
+    border-color 150ms ease;
 }
 .settings-button:hover {
-  color: #fff;
-  background: var(--theme-color);
+  border-color: var(--brand-9);
+  color: var(--on-brand);
+  background: var(--brand-9);
 }
 .account-button .account-avatar {
   display: block;
@@ -223,7 +232,7 @@ nav button.active {
   height: 20px;
   overflow: hidden;
   border-radius: 50%;
-  background: #f5d8c8;
+  background: var(--brand-4);
 }
 .account-avatar img {
   display: block;
@@ -261,9 +270,6 @@ nav button.active {
     height: 34px;
     border-radius: 10px;
   }
-  .sidebar-bottom .mini-card {
-    display: none;
-  }
   .sidebar nav {
     position: fixed;
     right: 0;
@@ -274,11 +280,12 @@ nav button.active {
     gap: 2px;
     min-height: calc(64px + env(safe-area-inset-bottom));
     padding: 7px 12px calc(7px + env(safe-area-inset-bottom));
-    border-top: 1px solid rgba(224, 176, 154, 0.6);
-    background: #fff9f5;
-    box-shadow: 0 -8px 24px rgba(137, 76, 55, 0.1);
+    border-top: 1px solid var(--gray-5);
+    background: var(--gray-2);
+    box-shadow: 0 -8px 24px rgba(var(--glass-ink), 0.1);
   }
   .sidebar nav button {
+    position: relative;
     flex: 1 1 0;
     flex-direction: column;
     justify-content: center;
@@ -286,7 +293,7 @@ nav button.active {
     min-height: 50px;
     padding: 4px 6px;
     border-radius: 8px;
-    font-size: 11px;
+    font-size: 12px;
     text-align: center;
   }
   .sidebar nav button.active {
@@ -294,11 +301,13 @@ nav button.active {
   }
   .sidebar nav .count {
     position: absolute;
-    top: 5px;
-    margin-left: 30px;
-    min-width: 17px;
+    top: 3px;
+    left: calc(50% + 10px);
+    margin-left: 0;
+    min-width: 18px;
     padding: 1px 4px;
-    font-size: 9px;
+    font-size: 12px;
+    line-height: 1.1;
   }
   .sidebar-bottom {
     display: flex;
@@ -314,8 +323,8 @@ nav button.active {
     padding: 0;
     border: 0;
     border-radius: 12px;
-    color: #a17367;
-    background: rgba(255, 255, 255, 0.58);
+    color: var(--gray-11);
+    background: rgba(var(--glass-tint), 0.7);
     place-items: center;
   }
   .settings-button span {
@@ -328,13 +337,21 @@ nav button.active {
     padding: 0;
     border-radius: 12px;
     justify-content: center;
-    background: rgba(255, 255, 255, 0.58);
+    background: rgba(var(--glass-tint), 0.7);
   }
   .account-button span {
     display: none;
   }
   .account-button svg:last-child {
     display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  nav button,
+  .account-button,
+  .settings-button {
+    transition: none;
   }
 }
 </style>

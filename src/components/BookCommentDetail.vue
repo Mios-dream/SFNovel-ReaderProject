@@ -1,20 +1,32 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from "vue";
+/**
+ * 讨论详情抽屉：展示单条评论正文与分页回复列表。
+ *
+ * 由外层常驻挂载并通过 `open` 控制开关，保留最近一次非空评论快照以确保
+ * `DrawerShell` 完整播放退场动画。
+ */
+import { computed, reactive, ref, useId, watch } from "vue";
 import { Heart, LoaderCircle, MessageCircle } from "@lucide/vue";
-import type { BookComment, BookCommentReply } from "../types";
+import type { BookComment, BookCommentReply, MediaType } from "../types";
 import { useRemote } from "../desk";
 import { nativeErrorMessage } from "../utils/native";
+import { cleanCommentText, formatCommentDate } from "./commentHelpers";
 import DrawerShell from "./DrawerShell.vue";
 
 const props = defineProps<{
-  comment: BookComment;
-  kind: "novel" | "audio" | "comic";
+  /** 抽屉打开状态。 */
+  open: boolean;
+  /** 当前展示的评论；关闭退场期间允许为空。 */
+  comment?: BookComment;
+  kind: MediaType;
   reviews: boolean;
 }>();
 const emit = defineEmits<{ close: [] }>();
 
 const remote = useRemote();
+const repliesTitleId = useId();
 
+const cachedComment = ref<BookComment | undefined>(props.comment);
 const replies = ref<BookCommentReply[]>([]);
 const loading = ref(false);
 const loadingMore = ref(false);
@@ -25,47 +37,44 @@ const avatarFailed = ref(false);
 const failedReplies = reactive(new Set<number>());
 let request = 0;
 
-const initial = computed(() => props.comment.userName.trim().slice(0, 1) || "读");
-const content = computed(() => cleanText(props.comment.content));
-const createdAt = computed(() => formatDate(props.comment.createdAt, true));
+const activeComment = computed(() => props.comment ?? cachedComment.value);
+const initial = computed(
+  () => activeComment.value?.userName.trim().slice(0, 1) || "读",
+);
+const content = computed(() =>
+  activeComment.value ? cleanCommentText(activeComment.value.content) : "",
+);
+const createdAt = computed(() =>
+  activeComment.value
+    ? formatCommentDate(activeComment.value.createdAt, true)
+    : "",
+);
+const displayReplyCount = computed(() =>
+  Math.max(activeComment.value?.replyCount ?? 0, replies.value.length),
+);
 
-function cleanText(value: string) {
-  return value
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/\[em:[^\]]+\]/g, "")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function formatDate(value: string, withYear = false) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: withYear ? "numeric" : undefined,
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
+/**
+ * 加载评论回复分页。
+ *
+ * @param reset 为 `true` 时重置并读取首页；为 `false` 时加载下一页并防止并发重复触发。
+ */
 async function load(reset = true) {
+  const target = props.comment;
+  if (!props.open || !target) return;
+  if (!reset && (loading.value || loadingMore.value || !hasMore.value)) return;
   const currentRequest = ++request;
   const currentPage = reset ? 0 : page.value + 1;
+  error.value = "";
   if (reset) {
     loading.value = true;
-    error.value = "";
+    loadingMore.value = false;
   } else {
     loadingMore.value = true;
   }
   try {
     const result = await remote.fetchReplies({
       kind: props.kind,
-      commentId: props.comment.commentId,
+      commentId: target.commentId,
       reviews: props.reviews,
       page: currentPage,
       size: 20,
@@ -74,12 +83,16 @@ async function load(reset = true) {
     const known = new Set(replies.value.map((reply) => reply.replyId));
     replies.value = reset
       ? result.replies
-      : [...replies.value, ...result.replies.filter((reply) => !known.has(reply.replyId))];
+      : [
+          ...replies.value,
+          ...result.replies.filter((reply) => !known.has(reply.replyId)),
+        ];
     page.value = result.page;
     hasMore.value = result.hasMore;
   } catch (cause) {
-    if (currentRequest === request)
+    if (currentRequest === request) {
       error.value = nativeErrorMessage(cause, "回复加载失败");
+    }
   } finally {
     if (currentRequest === request) {
       loading.value = false;
@@ -93,14 +106,23 @@ function close() {
 }
 
 watch(
-  () => props.comment.commentId,
-  () => {
+  () =>
+    [props.open, props.comment?.commentId, props.kind, props.reviews] as const,
+  ([open, commentId]) => {
+    if (props.comment) cachedComment.value = props.comment;
+    if (!open || commentId == null) {
+      request += 1;
+      loading.value = false;
+      loadingMore.value = false;
+      return;
+    }
     replies.value = [];
+    error.value = "";
     page.value = -1;
     hasMore.value = false;
     avatarFailed.value = false;
     failedReplies.clear();
-    void load();
+    void load(true);
   },
   { immediate: true },
 );
@@ -108,43 +130,49 @@ watch(
 
 <template>
   <DrawerShell
-    :open="true"
+    :open="open && Boolean(activeComment)"
     align="end"
     size="detail"
     title="讨论详情"
     @close="close"
   >
-    <div class="detail-body">
+    <div v-if="activeComment" class="detail-body">
       <section class="detail-comment">
         <div class="detail-avatar">
           <span>{{ initial }}</span>
           <img
-            v-if="comment.avatar && !avatarFailed"
-            :src="comment.avatar"
-            :alt="`${comment.userName} 的头像`"
+            v-if="activeComment.avatar && !avatarFailed"
+            :src="activeComment.avatar"
+            :alt="`${activeComment.userName} 的头像`"
             @error="avatarFailed = true"
           />
         </div>
         <div class="detail-author">
           <div>
-            <strong>{{ comment.userName }}</strong>
-            <span v-if="comment.roleName" class="detail-role">{{ comment.roleName }}</span>
-            <span v-if="comment.isStick" class="detail-role stick">置顶</span>
+            <strong>{{ activeComment.userName }}</strong>
+            <span v-if="activeComment.roleName" class="detail-role">{{
+              activeComment.roleName
+            }}</span>
+            <span v-if="activeComment.isStick" class="detail-role stick"
+              >置顶</span
+            >
           </div>
           <time v-if="createdAt">{{ createdAt }}</time>
         </div>
-        <h2 v-if="comment.title">{{ comment.title }}</h2>
+        <h2 v-if="activeComment.title">{{ activeComment.title }}</h2>
         <p class="detail-content">{{ content }}</p>
         <footer class="detail-stats">
-          <span><MessageCircle :size="15" />{{ comment.replyCount }} 条回复</span>
-          <span><Heart :size="15" />{{ comment.likeCount }} 人喜欢</span>
+          <span
+            ><MessageCircle :size="15" />{{ displayReplyCount }} 条回复</span
+          >
+          <span><Heart :size="15" />{{ activeComment.likeCount }} 人喜欢</span>
         </footer>
       </section>
 
-      <section class="replies-section" aria-labelledby="replies-title">
+      <section class="replies-section" :aria-labelledby="repliesTitleId">
         <header class="replies-heading">
-          <h3 id="replies-title">回复</h3>
-          <span>{{ replies.length || comment.replyCount }}</span>
+          <h3 :id="repliesTitleId">回复</h3>
+          <span>{{ displayReplyCount }}</span>
         </header>
 
         <div v-if="loading" class="replies-state">
@@ -152,14 +180,18 @@ watch(
         </div>
         <div v-else-if="error && !replies.length" class="replies-state error">
           <span>{{ error }}</span>
-          <button type="button" @click="load()">重试</button>
+          <button type="button" @click="load(true)">重试</button>
         </div>
         <div v-else-if="!replies.length" class="replies-state">
           <MessageCircle :size="20" />暂无回复
         </div>
         <template v-else>
           <div class="reply-list">
-            <article v-for="reply in replies" :key="reply.replyId" class="reply-item">
+            <article
+              v-for="reply in replies"
+              :key="reply.replyId"
+              class="reply-item"
+            >
               <div class="reply-avatar">
                 <span>{{ reply.userName.trim().slice(0, 1) || "读" }}</span>
                 <img
@@ -175,17 +207,23 @@ watch(
                   <span v-if="reply.repliedUserName"
                     >回复 {{ reply.repliedUserName }}</span
                   >
-                  <time>{{ formatDate(reply.createdAt) }}</time>
+                  <time>{{ formatCommentDate(reply.createdAt) }}</time>
                 </header>
-                <p>{{ cleanText(reply.content) }}</p>
+                <p>{{ cleanCommentText(reply.content) }}</p>
                 <span v-if="reply.likeCount" class="reply-like">
                   <Heart :size="13" />{{ reply.likeCount }}
                 </span>
               </div>
             </article>
           </div>
+          <div v-if="error" class="replies-more-error" role="alert">
+            <span>{{ error }}</span>
+            <button type="button" :disabled="loadingMore" @click="load(false)">
+              重试
+            </button>
+          </div>
           <button
-            v-if="hasMore"
+            v-else-if="hasMore"
             type="button"
             class="load-more-replies"
             :disabled="loadingMore"
@@ -345,7 +383,21 @@ watch(
   color: #ad6654;
   text-align: center;
 }
+.replies-more-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e9cbbb;
+  border-radius: 10px;
+  color: #ad6654;
+  background: #fff8f5;
+  font-size: 12px;
+}
 .replies-state button,
+.replies-more-error button,
 .load-more-replies {
   min-height: 32px;
   padding: 0 12px;
@@ -439,6 +491,10 @@ watch(
   gap: 7px;
   margin-top: 10px;
   border-radius: 11px;
+}
+.load-more-replies:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 @media (max-width: 900px) {
   .detail-body {

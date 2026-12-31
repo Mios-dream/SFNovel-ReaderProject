@@ -1,5 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+/**
+ * 漫画阅读页：支持本地与在线来源、纵向滚动与仿真横滑翻页两种模式，
+ * 包含双指捏合缩放、双击缩放、阅读进度持久化、目录抽屉与 VIP 章节购买。
+ */
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import {
   ChevronLeft,
   ChevronRight,
@@ -16,9 +27,7 @@ import {
 } from "@lucide/vue";
 import { useRouter } from "vue-router";
 import DrawerShell from "../components/DrawerShell.vue";
-import ChapterPurchaseCard, {
-  type PurchaseScope,
-} from "../components/ChapterPurchaseCard.vue";
+import ChapterPurchaseCard from "../components/ChapterPurchaseCard.vue";
 import ChapterPurchaseModal from "../components/ChapterPurchaseModal.vue";
 import BackButton from "../components/ui/BackButton.vue";
 import DirectoryGroupTitle, {
@@ -27,10 +36,17 @@ import DirectoryGroupTitle, {
 import ReaderChrome, {
   type ReaderAction,
 } from "../components/ReaderChrome.vue";
-import { showToast } from "../composables/useToast";
+import {
+  useChapterPurchase,
+  type LockedChapterItem,
+} from "../composables/useChapterPurchase";
 import { useVirtualRows } from "../composables/useVirtualRows";
 import type { DisplayMode } from "../types";
-import { nativeErrorMessage } from "../utils/native";
+import {
+  readReadingProgress,
+  readingProgressKey,
+  writeReadingProgress,
+} from "../utils/cache";
 
 import { useAuth, useLibrary, useOnline, useWorkspace } from "../desk";
 
@@ -38,7 +54,6 @@ const auth = useAuth();
 const library = useLibrary();
 const reading = useOnline();
 const workspace = useWorkspace();
-
 
 const router = useRouter();
 const readerElement = ref<HTMLElement>();
@@ -58,6 +73,14 @@ const bookCover = computed(() =>
     ? reading.onlineBook.value?.novelCover || ""
     : book.value?.comic?.cover || "",
 );
+const bookProgressKey = computed(() => {
+  if (online.value) {
+    const novelId = reading.onlineBook.value?.novelId;
+    return novelId ? readingProgressKey("online", `comic:${novelId}`) : "";
+  }
+  const name = book.value?.name;
+  return name ? readingProgressKey("local", `comic:${name}`) : "";
+});
 type ComicChapterEntry = {
   id: number;
   title: string;
@@ -85,28 +108,12 @@ const chapters = computed<ComicChapterEntry[]>(() => {
     cover: chapter.cover,
   }));
 });
-type LockedComicChapter = {
-  id: number;
-  title: string;
-  price: number;
-  originPrice: number;
-};
-type ComicPurchaseRequest = {
-  scope: PurchaseScope;
-  resumeChapterId: number;
-  chapterIds: number[];
-  chapterCount: number;
-  chapterTitle?: string;
-  totalPrice: number;
-  originTotalPrice: number;
-};
 const lockedChapterId = ref<number | null>(null);
-const purchaseRequest = ref<ComicPurchaseRequest | null>(null);
-const purchasingChapter = ref(false);
 
+/** 查询指定在线漫画章节是否处于未解锁 VIP 锁章状态。 */
 function findLockedComicChapter(
   chapterId?: number,
-): LockedComicChapter | undefined {
+): LockedChapterItem | undefined {
   if (!online.value || !chapterId) return undefined;
   const target = chapters.value.find((item) => item.id === chapterId);
   if (!target || target.isUnlocked !== false) return undefined;
@@ -119,81 +126,50 @@ function findLockedComicChapter(
   };
 }
 
-const allLockedChapters = computed(() =>
+const allLockedChapters = computed<LockedChapterItem[]>(() =>
   online.value
-    ? chapters.value.filter(
-        (item) => item.isUnlocked === false && item.id > 0,
-      )
+    ? chapters.value
+        .filter((item) => item.isUnlocked === false && item.id > 0)
+        .map((item) => {
+          const price = Math.max(0, item.needFireMoney || 0);
+          return {
+            id: item.id,
+            title: item.title,
+            price,
+            originPrice: Math.max(price, item.originNeedFireMoney || 0),
+          };
+        })
     : [],
 );
-const allLockedCount = computed(() => allLockedChapters.value.length);
-const allLockedPrice = computed(() =>
-  allLockedChapters.value.reduce(
-    (sum, item) => sum + Math.max(0, item.needFireMoney || 0),
-    0,
-  ),
-);
-const allLockedOriginPrice = computed(() =>
-  allLockedChapters.value.reduce((sum, item) => {
-    const price = Math.max(0, item.needFireMoney || 0);
-    return sum + Math.max(price, item.originNeedFireMoney || 0);
-  }, 0),
-);
 
-const lockedChapter = computed<LockedComicChapter | null>(() =>
+const {
+  purchaseRequest,
+  purchasing: purchasingChapter,
+  allLockedCount,
+  allLockedPrice,
+  requestPurchase,
+  confirmPurchase: confirmComicPurchase,
+  clearPurchaseRequest,
+} = useChapterPurchase({
+  mediaType: "comic",
+  lockedChapters: () => allLockedChapters.value,
+  onPurchased: async (request) => {
+    lockedChapterId.value = null;
+    await openChapter(request.resumeChapterId);
+  },
+});
+
+const lockedChapter = computed<LockedChapterItem | null>(() =>
   lockedChapterId.value
     ? (findLockedComicChapter(lockedChapterId.value) ?? null)
     : null,
 );
 
-function requestComicPurchase(scope: PurchaseScope = "single") {
+/** 发起当前锁定漫画章节的单章或全本购买确认。 */
+function requestComicPurchase(scope: "single" | "all" = "single") {
   const target = lockedChapter.value;
   if (!target) return;
-  if (scope === "all" && allLockedCount.value > 1) {
-    purchaseRequest.value = {
-      scope: "all",
-      resumeChapterId: target.id,
-      chapterIds: allLockedChapters.value.map((item) => item.id),
-      chapterCount: allLockedCount.value,
-      totalPrice: allLockedPrice.value,
-      originTotalPrice: allLockedOriginPrice.value,
-    };
-  } else {
-    purchaseRequest.value = {
-      scope: "single",
-      resumeChapterId: target.id,
-      chapterIds: [target.id],
-      chapterCount: 1,
-      chapterTitle: target.title,
-      totalPrice: target.price,
-      originTotalPrice: target.originPrice,
-    };
-  }
-  if (auth.auth.value.appAuthenticated) {
-    void auth.loadAccountProfile(true);
-  }
-}
-
-async function confirmComicPurchase() {
-  const request = purchaseRequest.value;
-  const currentBook = reading.onlineBook.value;
-  if (!request || !currentBook || purchasingChapter.value) return;
-  purchasingChapter.value = true;
-  try {
-    await reading.purchaseChapters(currentBook, "comic", request.chapterIds);
-    purchaseRequest.value = null;
-    lockedChapterId.value = null;
-    showToast(
-      request.scope === "all"
-        ? `已购买全部 ${request.chapterCount} 章`
-        : "购买成功",
-    );
-    await openChapter(request.resumeChapterId);
-  } catch (error) {
-    showToast(nativeErrorMessage(error, "购买章节失败"), "error");
-  } finally {
-    purchasingChapter.value = false;
-  }
+  requestPurchase(target, scope);
 }
 const directoryRows = computed(() => [
   { kind: "header" as const, key: "header", height: DIRECTORY_GROUP_HEIGHT },
@@ -280,6 +256,8 @@ const comicStateTitle = computed(() => {
   if (onlineError.value || firstPageError.value) return "加载失败";
   return "从目录选择一章开始阅读";
 });
+/** 判定水平拖拽的最小位移阈值（CSS 像素），避免轻触抖动误触发滑页过渡。 */
+const DRAG_THRESHOLD = 6;
 const carouselOffset = ref(0);
 const carouselTransitioning = ref(false);
 const imageScale = ref(1);
@@ -293,6 +271,19 @@ let panStart:
   | { x: number; y: number; offsetX: number; offsetY: number }
   | undefined;
 let firstPageProbe: HTMLImageElement | undefined;
+let carouselTimer: number | undefined;
+let ignoreClickTimer: number | undefined;
+/** 竖屏模式待恢复的滚动比例（0 ~ 1），图片加载撑开高度后持续校准，用户手动滚动或切章时清除。 */
+let pendingVerticalRestoreRatio: number | null = null;
+let verticalRestoreTimer: number | undefined;
+/** 标记当前滚动来自程序恢复，避免触发用户滚动分支提前清除待恢复比例。 */
+let restoringVerticalScroll = false;
+let progressSaveTimer: number | undefined;
+/** 轮播动画代数：切章或重置时递增，淘汰挂起的 240ms 翻页定时器。 */
+let carouselGeneration = 0;
+/** 单调递增的章节切换请求令牌，确保连续点击切章时以最新请求为准。 */
+let chapterRequestToken = 0;
+let unmounted = false;
 
 const carouselPages = computed(() => {
   const pages = comicChapter.value?.pages || [];
@@ -306,19 +297,61 @@ const imageTransform = computed(
     `translate3d(${imageOffset.value.x}px, ${imageOffset.value.y}px, 0) scale(${imageScale.value})`,
 );
 
+/** 清理挂起的轮播复位定时器。 */
+function clearCarouselTimer() {
+  window.clearTimeout(carouselTimer);
+  carouselTimer = undefined;
+}
+
+/** 清理抑制下一次点击的定时器。 */
+function clearIgnoreClickTimer() {
+  window.clearTimeout(ignoreClickTimer);
+  ignoreClickTimer = undefined;
+}
+
+/** 停止并释放首图预加载探针，避免卸载或切章后残留回调。 */
+function clearFirstPageProbe() {
+  if (!firstPageProbe) return;
+  firstPageProbe.onload = null;
+  firstPageProbe.onerror = null;
+  firstPageProbe.removeAttribute("src");
+  firstPageProbe = undefined;
+}
+
+/** 将缩放后的拖拽偏移限制在视口允许的溢出边界内。 */
+function clampImageOffset(offset: { x: number; y: number }): {
+  x: number;
+  y: number;
+} {
+  const scale = imageScale.value;
+  if (scale <= 1) return { x: 0, y: 0 };
+  const viewport = pageViewport.value;
+  const width = viewport?.clientWidth || window.innerWidth;
+  const height = viewport?.clientHeight || window.innerHeight;
+  const maxX = ((scale - 1) * width) / 2;
+  const maxY = ((scale - 1) * height) / 2;
+  return {
+    x: Math.min(maxX, Math.max(-maxX, offset.x)),
+    y: Math.min(maxY, Math.max(-maxY, offset.y)),
+  };
+}
+
 function resetImageView() {
   imageScale.value = 1;
   imageOffset.value = { x: 0, y: 0 };
 }
 
+/** 重置翻页轮播偏移与过渡态，并递增代数取消任何挂起的翻页定时器。 */
 function resetCarouselPosition() {
+  carouselGeneration += 1;
+  clearCarouselTimer();
   carouselOffset.value = 0;
   carouselTransitioning.value = false;
 }
 
+/** 预加载在线漫画章节首图，就绪后解除过渡遮罩。 */
 function preloadComicFirstPage(src?: string) {
-  firstPageProbe?.removeAttribute("src");
-  firstPageProbe = undefined;
+  clearFirstPageProbe();
   firstPageReady.value = false;
   firstPageError.value = "";
   if (!src) {
@@ -329,42 +362,91 @@ function preloadComicFirstPage(src?: string) {
   firstPageProbe = probe;
   probe.decoding = "async";
   probe.onload = () => {
-    if (firstPageProbe !== probe) return;
+    if (unmounted || firstPageProbe !== probe) return;
     firstPageReady.value = true;
   };
   probe.onerror = () => {
-    if (firstPageProbe !== probe) return;
+    if (unmounted || firstPageProbe !== probe) return;
     firstPageError.value = "漫画首图加载失败，请重试";
   };
   probe.src = src;
 }
 
+/** 设置画面缩放倍率，并将偏移钳位回可见边界内。 */
 function setImageScale(nextScale: number) {
   imageScale.value = Math.min(3, Math.max(1, nextScale));
-  if (imageScale.value === 1) imageOffset.value = { x: 0, y: 0 };
+  imageOffset.value = clampImageOffset(imageOffset.value);
 }
 
 function zoomImage(delta: number) {
   setImageScale(imageScale.value + delta);
 }
 
+/** 双击视口在 1x 与 2x 之间切换缩放。 */
+function toggleDoubleClickZoom() {
+  if (imageScale.value > 1) resetImageView();
+  else setImageScale(2);
+}
+
+/**
+ * 持久化当前漫画阅读进度；锁定章节不写入。
+ *
+ * @param immediate 为 `true` 时立即写入，否则防抖 250ms。
+ */
+function persistComicProgress(immediate = false) {
+  if (lockedChapter.value) return;
+  const key = bookProgressKey.value;
+  const current = comicChapter.value;
+  if (!key || !current) return;
+  const save = () => {
+    if (lockedChapter.value) return;
+    writeReadingProgress(key, {
+      chapterId: current.id,
+      chapterTitle: current.title,
+      scrollRatio:
+        displayMode.value === "vertical" ? scrollProgress.value / 100 : 0,
+      pageIndex: displayMode.value === "paged" ? pageIndex.value : 0,
+    });
+  };
+  window.clearTimeout(progressSaveTimer);
+  if (immediate) {
+    save();
+    return;
+  }
+  if (unmounted) return;
+  progressSaveTimer = window.setTimeout(save, 250);
+}
+
+/** 执行翻页模式的水平滑页动画，并通过代数令牌避免切章后旧定时器覆写页码。 */
 function animateCarousel(direction: "forward" | "back") {
   if (carouselTransitioning.value) return;
   const pages = comicChapter.value?.pages || [];
   const target = pageIndex.value + (direction === "forward" ? 1 : -1);
+  const generation = ++carouselGeneration;
+  clearCarouselTimer();
   if (target < 0 || target >= pages.length) {
-    carouselTransitioning.value = true;
-    carouselOffset.value = 0;
-    window.setTimeout(resetCarouselPosition, 220);
+    if (Math.abs(carouselOffset.value) > 0) {
+      carouselTransitioning.value = true;
+      carouselOffset.value = 0;
+      carouselTimer = window.setTimeout(() => {
+        if (unmounted || generation !== carouselGeneration) return;
+        carouselTimer = undefined;
+        carouselTransitioning.value = false;
+      }, 220);
+    }
     return;
   }
   carouselTransitioning.value = true;
   const width = pageViewport.value?.clientWidth || window.innerWidth;
   carouselOffset.value = direction === "forward" ? -width : width;
-  window.setTimeout(() => {
+  carouselTimer = window.setTimeout(() => {
+    if (unmounted || generation !== carouselGeneration) return;
+    carouselTimer = undefined;
     pageIndex.value = target;
-    resetCarouselPosition();
+    carouselOffset.value = 0;
+    carouselTransitioning.value = false;
     resetImageView();
+    persistComicProgress();
   }, 240);
 }
 
@@ -374,10 +456,60 @@ function distanceBetweenPointers() {
   return Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
 }
 
-async function openChapter(chapterId?: number, showLastPage = false) {
-  if (!chapterId || chapterLoading.value) return;
+/** 释放指定指针的捕获，吞掉浏览器对已结束指针抛出的异常。 */
+function releasePointerCaptureSafely(target: EventTarget | null, pointerId: number) {
+  if (!(target instanceof HTMLElement)) return;
+  try {
+    if (target.hasPointerCapture(pointerId)) {
+      target.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // 指针已失效时忽略。
+  }
+}
+
+/** 取消竖屏滚动自动恢复及超时定时器。 */
+function cancelVerticalRestore() {
+  pendingVerticalRestoreRatio = null;
+  window.clearTimeout(verticalRestoreTimer);
+  verticalRestoreTimer = undefined;
+}
+
+/** 将待恢复的竖屏滚动比例应用到当前已撑开的滚动容器。 */
+function applyPendingVerticalRestore() {
+  if (pendingVerticalRestoreRatio === null || displayMode.value !== "vertical") {
+    return;
+  }
+  const container = readerElement.value;
+  if (!container) return;
+  const scrollable = Math.max(0, container.scrollHeight - container.clientHeight);
+  if (scrollable <= 0) return;
+  restoringVerticalScroll = true;
+  container.scrollTo({ top: Math.round(scrollable * pendingVerticalRestoreRatio) });
+  scrollProgress.value = pendingVerticalRestoreRatio * 100;
+  window.requestAnimationFrame(() => {
+    restoringVerticalScroll = false;
+  });
+}
+
+/**
+ * 打开指定漫画章节；使用单调递增令牌保证最新点击始终胜出，并取消挂起的翻页动画。
+ *
+ * @param chapterId 目标章节标识。
+ * @param showLastPage 翻页模式下是否直接定位到末页（从下一章回退时使用）。
+ * @param restoreProgress 是否按缓存恢复页码或纵向滚动比例。
+ */
+async function openChapter(
+  chapterId?: number,
+  showLastPage = false,
+  restoreProgress = false,
+) {
+  if (!chapterId) return;
+  const token = ++chapterRequestToken;
+  resetCarouselPosition();
   const locked = findLockedComicChapter(chapterId);
   if (locked) {
+    chapterLoading.value = false;
     requestedChapterId.value = chapterId;
     lockedChapterId.value = chapterId;
     directoryOpen.value = false;
@@ -393,18 +525,48 @@ async function openChapter(chapterId?: number, showLastPage = false) {
   try {
     if (online.value) await reading.openOnlineComicChapter(chapterId);
     else await library.openLocalComicChapter(chapterId);
+    if (unmounted || token !== chapterRequestToken) return;
     if (comicChapter.value?.id !== chapterId) return;
+    const saved = restoreProgress
+      ? readReadingProgress(bookProgressKey.value)
+      : undefined;
+    const matchedSaved = saved?.chapterId === chapterId ? saved : undefined;
+    const maxPageIndex = Math.max(0, (comicChapter.value.pages.length || 1) - 1);
     pageIndex.value = showLastPage
-      ? Math.max(0, (comicChapter.value.pages.length || 1) - 1)
-      : 0;
+      ? maxPageIndex
+      : matchedSaved
+        ? Math.min(matchedSaved.pageIndex, maxPageIndex)
+        : 0;
     resetImageView();
     resetCarouselPosition();
-    scrollProgress.value = 0;
+    cancelVerticalRestore();
+    pendingVerticalRestoreRatio =
+      displayMode.value === "vertical" &&
+      matchedSaved &&
+      matchedSaved.scrollRatio > 0
+        ? matchedSaved.scrollRatio
+        : null;
+    if (pendingVerticalRestoreRatio !== null) {
+      verticalRestoreTimer = window.setTimeout(cancelVerticalRestore, 3000);
+    }
+    scrollProgress.value =
+      pendingVerticalRestoreRatio !== null
+        ? pendingVerticalRestoreRatio * 100
+        : 0;
     directoryOpen.value = false;
     await nextTick();
-    readerElement.value?.scrollTo({ top: 0 });
+    if (unmounted || token !== chapterRequestToken) return;
+    const container = readerElement.value;
+    if (container) {
+      if (pendingVerticalRestoreRatio !== null) {
+        applyPendingVerticalRestore();
+      } else {
+        container.scrollTo({ top: 0 });
+      }
+    }
+    persistComicProgress(true);
   } finally {
-    chapterLoading.value = false;
+    if (token === chapterRequestToken) chapterLoading.value = false;
   }
 }
 
@@ -415,14 +577,22 @@ function goBack() {
 async function retryOnlineLoad() {
   try {
     await reading.loadDirectory(true);
+    if (unmounted) return;
     const targetId =
       requestedChapterId.value ||
       reading.pendingChapterId.value ||
       chapters.value[0]?.id;
     if (targetId) {
+      const previousChapter = comicChapter.value;
       await openChapter(targetId);
-      if (comicChapter.value?.id === targetId)
+      if (
+        !unmounted &&
+        comicChapter.value &&
+        comicChapter.value === previousChapter &&
+        firstPageError.value
+      ) {
         preloadComicFirstPage(comicChapter.value.pages[0]);
+      }
     }
   } catch {
     // 目录错误会继续展示在页面中。
@@ -453,23 +623,28 @@ function next() {
   void openChapter(nextChapter.value?.id);
 }
 
+/** 纵向滚动时更新进度条并防抖保存进度，不再自动跳转下一章。 */
 function handleReaderScroll() {
+  if (restoringVerticalScroll) return;
   const element = readerElement.value;
   if (!element || displayMode.value !== "vertical") return;
+  cancelVerticalRestore();
   const scrollable = element.scrollHeight - element.clientHeight;
   scrollProgress.value =
     scrollable > 0 ? Math.min(100, (element.scrollTop / scrollable) * 100) : 0;
-  if (element.scrollTop + element.clientHeight >= element.scrollHeight - 32)
-    void openChapter(nextChapter.value?.id);
+  persistComicProgress();
 }
 
 function setDisplayMode(mode: DisplayMode) {
   if (displayMode.value === mode) return;
+  cancelVerticalRestore();
   displayMode.value = mode;
   resetImageView();
+  resetCarouselPosition();
   scrollProgress.value = 0;
   void nextTick(() => {
     readerElement.value?.scrollTo({ top: 0 });
+    persistComicProgress(true);
   });
 }
 
@@ -503,6 +678,30 @@ function handleReaderClick(event: MouseEvent) {
   toggleControls();
 }
 
+/** 在多指降为单指时重新锚定拖拽或平移起点，避免画面瞬间跳变。 */
+function reanchorSinglePointer() {
+  const remaining = [...activePointers.values()][0];
+  pinchStartDistance = 0;
+  if (!remaining) {
+    panStart = undefined;
+    flipPointerStart = undefined;
+    return;
+  }
+  if (imageScale.value > 1) {
+    panStart = {
+      x: remaining.x,
+      y: remaining.y,
+      offsetX: imageOffset.value.x,
+      offsetY: imageOffset.value.y,
+    };
+    flipPointerStart = undefined;
+  } else {
+    panStart = undefined;
+    flipPointerStart = { x: remaining.x, y: remaining.y };
+    carouselOffset.value = 0;
+  }
+}
+
 function handleFlipPointerDown(event: PointerEvent) {
   if (displayMode.value !== "paged" || carouselTransitioning.value) return;
   // 从按钮上开始的按下不接管翻页手势：一旦在舞台容器上 setPointerCapture，
@@ -513,12 +712,19 @@ function handleFlipPointerDown(event: PointerEvent) {
   )
     return;
   activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-  event.currentTarget instanceof HTMLElement &&
-    event.currentTarget.setPointerCapture(event.pointerId);
+  if (event.currentTarget instanceof HTMLElement) {
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // 指针已失效时忽略捕获异常。
+    }
+  }
   if (activePointers.size >= 2) {
     pinchStartDistance = distanceBetweenPointers();
     pinchStartScale = imageScale.value;
     panStart = undefined;
+    flipPointerStart = undefined;
+    carouselOffset.value = 0;
     return;
   }
   flipPointerStart = { x: event.clientX, y: event.clientY };
@@ -544,19 +750,30 @@ function handleFlipPointerMove(event: PointerEvent) {
     return;
   }
   if (panStart && imageScale.value > 1) {
-    imageOffset.value = {
+    imageOffset.value = clampImageOffset({
       x: panStart.offsetX + event.clientX - panStart.x,
       y: panStart.offsetY + event.clientY - panStart.y,
-    };
-  } else if (imageScale.value === 1 && activePointers.size === 1) {
-    carouselOffset.value =
-      event.clientX - (flipPointerStart?.x || event.clientX);
+    });
+  } else if (
+    imageScale.value === 1 &&
+    activePointers.size === 1 &&
+    flipPointerStart
+  ) {
+    const dx = event.clientX - flipPointerStart.x;
+    if (Math.abs(carouselOffset.value) > 0 || Math.abs(dx) >= DRAG_THRESHOLD) {
+      carouselOffset.value = dx;
+    }
   }
 }
 
 function handleFlipPointerUp(event: PointerEvent) {
+  releasePointerCaptureSafely(event.currentTarget, event.pointerId);
   activePointers.delete(event.pointerId);
-  if (activePointers.size) return;
+  if (activePointers.size === 1) {
+    reanchorSinglePointer();
+    return;
+  }
+  if (activePointers.size > 1) return;
   const start = flipPointerStart;
   flipPointerStart = undefined;
   const wasPanning = Boolean(panStart);
@@ -567,25 +784,50 @@ function handleFlipPointerUp(event: PointerEvent) {
     displayMode.value !== "paged" ||
     imageScale.value > 1 ||
     wasPanning
-  )
+  ) {
     return;
+  }
   const deltaX = event.clientX - start.x;
   const deltaY = Math.abs(event.clientY - start.y);
   if (Math.abs(deltaX) < 36 || Math.abs(deltaX) < deltaY * 1.2) {
-    carouselTransitioning.value = true;
-    window.setTimeout(resetCarouselPosition, 180);
+    // 仅在存在实际拖拽位移时回弹，零位移点击直接放行给 click 处理。
+    if (Math.abs(carouselOffset.value) > 0) {
+      const generation = ++carouselGeneration;
+      clearCarouselTimer();
+      carouselTransitioning.value = true;
+      carouselOffset.value = 0;
+      carouselTimer = window.setTimeout(() => {
+        if (unmounted || generation !== carouselGeneration) return;
+        carouselTimer = undefined;
+        carouselTransitioning.value = false;
+      }, 180);
+      ignoreNextReaderClick = true;
+      clearIgnoreClickTimer();
+      ignoreClickTimer = window.setTimeout(() => {
+        ignoreNextReaderClick = false;
+        ignoreClickTimer = undefined;
+      }, 350);
+    }
     return;
   }
   ignoreNextReaderClick = true;
-  window.setTimeout(() => {
+  clearIgnoreClickTimer();
+  ignoreClickTimer = window.setTimeout(() => {
     ignoreNextReaderClick = false;
+    ignoreClickTimer = undefined;
   }, 350);
   if (deltaX < 0) next();
   else previous();
 }
 
 function handleFlipPointerCancel(event: PointerEvent) {
+  releasePointerCaptureSafely(event.currentTarget, event.pointerId);
   activePointers.delete(event.pointerId);
+  if (activePointers.size === 1) {
+    reanchorSinglePointer();
+    return;
+  }
+  if (activePointers.size > 1) return;
   flipPointerStart = undefined;
   panStart = undefined;
   pinchStartDistance = 0;
@@ -618,14 +860,15 @@ function setDirectoryBody(element: HTMLElement | null) {
 }
 
 async function revealCurrentChapter() {
-  if (!directoryOpen.value || reading.directoryLoading.value) return;
+  if (!directoryOpen.value || (online.value && reading.directoryLoading.value))
+    return;
   await nextTick();
   const list = directoryList.value;
   if (!list) return;
   if (chapterIndex.value >= 0)
     list.scrollTop = Math.max(
       0,
-      44 +
+      DIRECTORY_GROUP_HEIGHT +
         chapterIndex.value * 68 -
         (list.clientHeight - 68) / 2,
     );
@@ -640,12 +883,32 @@ onMounted(async () => {
     }
     try {
       await reading.loadDirectory();
+      if (unmounted) return;
+      const saved = readReadingProgress(bookProgressKey.value);
+      const savedId =
+        saved && chapters.value.some((item) => item.id === saved.chapterId)
+          ? saved.chapterId
+          : undefined;
       const targetId =
         reading.comicChapter.value?.id ||
         reading.pendingChapterId.value ||
+        savedId ||
         chapters.value[0]?.id;
-      if (targetId && reading.comicChapter.value?.id !== targetId)
-        await openChapter(targetId);
+      if (targetId && reading.comicChapter.value?.id !== targetId) {
+        await openChapter(targetId, false, true);
+      } else if (reading.comicChapter.value && saved?.chapterId === targetId) {
+        const maxPageIndex = Math.max(
+          0,
+          (reading.comicChapter.value.pages.length || 1) - 1,
+        );
+        pageIndex.value = Math.min(saved.pageIndex, maxPageIndex);
+        if (displayMode.value === "vertical" && saved.scrollRatio > 0) {
+          pendingVerticalRestoreRatio = saved.scrollRatio;
+          scrollProgress.value = saved.scrollRatio * 100;
+          await nextTick();
+          if (!unmounted) applyPendingVerticalRestore();
+        }
+      }
     } catch {
       // 错误已保存在共享状态中并由页面展示。
     }
@@ -656,6 +919,21 @@ onMounted(async () => {
     return;
   }
   workspace.navigate("comicReader");
+  const saved = readReadingProgress(bookProgressKey.value);
+  if (saved && saved.chapterId === comicChapter.value.id) {
+    const maxPageIndex = Math.max(
+      0,
+      (comicChapter.value.pages.length || 1) - 1,
+    );
+    pageIndex.value = Math.min(saved.pageIndex, maxPageIndex);
+    if (displayMode.value === "vertical" && saved.scrollRatio > 0) {
+      pendingVerticalRestoreRatio = saved.scrollRatio;
+      scrollProgress.value = saved.scrollRatio * 100;
+      await nextTick();
+      if (!unmounted) applyPendingVerticalRestore();
+    }
+  }
+  persistComicProgress(true);
 });
 
 watch(
@@ -666,7 +944,7 @@ watch(
       chapterId &&
       reading.comicChapter.value?.id !== chapterId
     ) {
-      void openChapter(chapterId);
+      void openChapter(chapterId, false, true);
     }
   },
 );
@@ -683,7 +961,11 @@ watch(
     void auth.loadAccountProfile(true);
     try {
       await reading.loadDirectory(true);
-      if (!findLockedComicChapter(lockedChapterId.value)) {
+      if (unmounted) return;
+      if (
+        lockedChapterId.value &&
+        !findLockedComicChapter(lockedChapterId.value)
+      ) {
         const unlockedId = lockedChapterId.value;
         lockedChapterId.value = null;
         await openChapter(unlockedId);
@@ -703,8 +985,7 @@ watch(
       return;
     }
     if (!chapter) {
-      firstPageProbe?.removeAttribute("src");
-      firstPageProbe = undefined;
+      clearFirstPageProbe();
       firstPageReady.value = false;
       firstPageError.value = "";
       return;
@@ -713,14 +994,28 @@ watch(
   },
   { immediate: true },
 );
+
+onBeforeUnmount(() => {
+  persistComicProgress(true);
+  unmounted = true;
+  cancelVerticalRestore();
+  clearCarouselTimer();
+  clearIgnoreClickTimer();
+  window.clearTimeout(progressSaveTimer);
+  clearFirstPageProbe();
+  activePointers.clear();
+  directoryOpen.value = false;
+});
 </script>
 
 <template>
   <article
-    v-if="lockedChapter || (comicChapter && (!online || firstPageReady))"
+    v-if="lockedChapter || comicChapter"
     ref="readerElement"
     class="comic-reader"
-    @scroll="handleReaderScroll"
+    @scroll.passive="handleReaderScroll"
+    @wheel.passive="cancelVerticalRestore"
+    @touchmove.passive="cancelVerticalRestore"
     @click="handleReaderClick"
   >
     <div v-if="onlineError && !lockedChapter" class="comic-error-banner" @click.stop>
@@ -758,14 +1053,31 @@ watch(
       <template v-else-if="displayMode === 'vertical' && comicChapter">
         <img
           v-for="(page, index) in comicChapter.pages"
-          :key="page"
+          :key="`${comicChapter.id}-${index}`"
           class="comic-page-image"
           :src="page"
           :alt="`第 ${index + 1} 页`"
           :loading="index === 0 ? 'eager' : 'lazy'"
           decoding="async"
           :fetchpriority="index === 0 ? 'high' : 'auto'"
+          @load="applyPendingVerticalRestore"
         />
+        <nav class="comic-vertical-nav" aria-label="章节切换" @click.stop>
+          <button
+            type="button"
+            :disabled="!previousChapter || chapterLoading"
+            @click="openChapter(previousChapter?.id)"
+          >
+            <ChevronLeft :size="16" />上一章
+          </button>
+          <button
+            type="button"
+            :disabled="!nextChapter || chapterLoading"
+            @click="openChapter(nextChapter?.id)"
+          >
+            下一章<ChevronRight :size="16" />
+          </button>
+        </nav>
       </template>
       <div
         v-else-if="comicChapter"
@@ -781,6 +1093,7 @@ watch(
           @click.stop
         >
           <button
+            type="button"
             class="comic-page-back"
             title="返回书籍详情"
             aria-label="返回书籍详情"
@@ -796,6 +1109,7 @@ watch(
           @wheel.prevent="
             setImageScale(imageScale + ($event.deltaY < 0 ? 0.15 : -0.15))
           "
+          @dblclick.stop="toggleDoubleClickZoom"
         >
           <div
             class="comic-carousel-track"
@@ -816,10 +1130,8 @@ watch(
                 :alt="`第 ${page.index + 1} 页`"
                 :loading="page.index === pageIndex ? 'eager' : 'lazy'"
                 decoding="async"
+                draggable="false"
                 :style="{ transform: imageTransform }"
-                @dblclick.stop="
-                  imageScale > 1 ? resetImageView() : setImageScale(2)
-                "
               />
             </div>
           </div>
@@ -835,9 +1147,35 @@ watch(
       </div>
     </main>
 
+    <Transition name="comic-overlay">
+      <div
+        v-if="
+          online &&
+          !lockedChapter &&
+          (chapterLoading || comicFirstPageLoading || firstPageError)
+        "
+        class="comic-transition-overlay"
+        role="status"
+        aria-live="polite"
+      >
+        <LoaderCircle
+          v-if="chapterLoading || comicFirstPageLoading"
+          class="spin"
+          :size="28"
+        />
+        <Images v-else :size="28" />
+        <strong>{{ comicStateTitle }}</strong>
+        <span v-if="firstPageError">{{ firstPageError }}</span>
+        <div v-if="firstPageError" class="comic-state-actions" @click.stop>
+          <button type="button" @click="retryOnlineLoad">重试</button>
+          <button type="button" @click="goBack">返回</button>
+        </div>
+      </div>
+    </Transition>
+
     <ReaderChrome
       :visible="controlsVisible"
-      :subtitle="`第 ${chapterIndex + 1} 章`"
+      :subtitle="chapterIndex >= 0 ? `第 ${chapterIndex + 1} 章` : undefined"
       :title="lockedChapter?.title || comicChapter?.title || ''"
       :actions="comicActions"
       @back="goBack"
@@ -1011,10 +1349,10 @@ watch(
         >{{ chapters.length }} 章</span
       >
     </template>
-    <div v-if="reading.directoryLoading.value" class="drawer-state">
+    <div v-if="online && reading.directoryLoading.value" class="drawer-state">
       <LoaderCircle class="spin" :size="24" />正在读取目录
     </div>
-    <div v-else-if="reading.directoryError.value" class="drawer-state error">
+    <div v-else-if="online && reading.directoryError.value" class="drawer-state error">
       <span>{{ reading.directoryError.value }}</span>
       <button type="button" @click="retryOnlineLoad">重试</button>
     </div>
@@ -1027,6 +1365,7 @@ watch(
         <DirectoryGroupTitle v-if="row.kind === 'header'" label="全部章节" />
         <button
           v-else
+          type="button"
           class="directory-item directory-chapter"
           :class="{ active: row.item.id === activeComicChapterId }"
           @click="openChapter(row.item.id)"
@@ -1087,7 +1426,7 @@ watch(
     :profile="auth.accountProfile.value"
     :profile-loading="auth.accountProfileLoading.value"
     :purchasing="purchasingChapter"
-    @close="purchaseRequest = null"
+    @close="clearPurchaseRequest"
     @confirm="confirmComicPurchase"
   />
 </template>
@@ -1424,5 +1763,72 @@ watch(
     cursor: default;
     pointer-events: none;
   }
+}
+.comic-vertical-nav {
+  display: grid;
+  width: min(100%, 760px);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 20px 16px calc(92px + env(safe-area-inset-bottom));
+}
+.comic-vertical-nav button {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 16px;
+  border: 1px solid rgba(214, 143, 113, 0.56);
+  border-radius: 12px;
+  color: var(--theme-color-dark);
+  background: #fffaf7;
+  font-size: 14px;
+  font-weight: 500;
+  transition:
+    color 150ms ease,
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+.comic-vertical-nav button:hover:not(:disabled) {
+  border-color: var(--theme-color);
+  color: #fff;
+  background: var(--theme-color);
+}
+.comic-vertical-nav button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.comic-transition-overlay {
+  position: fixed;
+  z-index: 25;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding: 32px;
+  color: var(--theme-color-dark);
+  background: rgba(255, 250, 247, 0.88);
+  backdrop-filter: blur(12px);
+  text-align: center;
+}
+.comic-transition-overlay strong {
+  font-size: 16px;
+}
+.comic-transition-overlay > span {
+  max-width: min(560px, 86vw);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.comic-overlay-enter-active {
+  transition: opacity 250ms ease-out;
+}
+.comic-overlay-leave-active {
+  transition: opacity 200ms ease-in;
+}
+.comic-overlay-enter-from,
+.comic-overlay-leave-to {
+  opacity: 0;
 }
 </style>

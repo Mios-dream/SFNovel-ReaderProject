@@ -1,4 +1,8 @@
 <script setup lang="ts">
+/**
+ * 本地书库页：展示活动中的下载进度与本地已保存作品列表，并支持管理删除与目录打开。
+ */
+import { onBeforeUnmount, watch } from "vue";
 import {
   BookOpen,
   ChevronRight,
@@ -21,18 +25,33 @@ const jobs = useJobs();
 const library = useLibrary();
 const workspace = useWorkspace();
 
+let openBookToken = 0;
+let unmounted = false;
 
+/** 打开指定本地作品详情，并发点击只认最后一次请求且卸载后取消跳转。 */
 async function openBook(book: Book) {
-  if (await library.loadLocalBook(book.name)) {
-    await workspace.navigate("libraryDetail", book.name);
-  }
+  const token = ++openBookToken;
+  if (!(await library.loadLocalBook(book.name))) return;
+  if (unmounted || token !== openBookToken) return;
+  await workspace.navigate("libraryDetail", book.name);
 }
 
 async function openDiscover() {
   await workspace.navigate("discover");
 }
 
-// 本地书库同时展示已完成作品和仍在运行的任务，操作通过事件交给父级处理。
+watch(
+  () => library.books.value.length,
+  (count) => {
+    if (count === 0) library.libraryManaging.value = false;
+  },
+);
+
+onBeforeUnmount(() => {
+  unmounted = true;
+  openBookToken += 1;
+  library.libraryManaging.value = false;
+});
 </script>
 
 <template>
@@ -51,6 +70,7 @@ async function openDiscover() {
         </div>
         <div class="library-actions">
           <button
+            type="button"
             class="open-download-button"
             :disabled="library.openingDownloadDirectory.value"
             aria-label="打开下载目录"
@@ -62,6 +82,7 @@ async function openDiscover() {
             }}</span>
           </button>
           <button
+            type="button"
             class="manage-button"
             :class="{ active: library.libraryManaging.value }"
             :disabled="!library.books.value.length"
@@ -76,15 +97,15 @@ async function openDiscover() {
         </div>
       </section>
       <section
-        v-if="jobs.libraryJobs.value.length"
+        v-if="jobs.runningJobs.value.length"
         class="library-downloads glass"
       >
         <div class="library-downloads-head">
           <strong>下载进度</strong
-          ><span>{{ jobs.libraryJobs.value.length }} 个任务</span>
+          ><span>{{ jobs.runningJobs.value.length }} 个任务</span>
         </div>
         <article
-          v-for="job in jobs.libraryJobs.value"
+          v-for="job in jobs.runningJobs.value"
           :key="job.id"
           class="library-download-row"
         >
@@ -97,15 +118,19 @@ async function openDiscover() {
           </div>
           <button
             v-if="job.status === 'paused'"
+            type="button"
             class="text-button"
             title="继续下载"
+            :disabled="jobs.busyJobIds.value.has(job.id)"
             @click="jobs.resumeJob(job)"
           >
             <Play :size="14" />继续下载</button
           ><button
             v-else-if="job.status === 'downloading' || job.status === 'queued'"
+            type="button"
             class="text-button"
             title="暂停下载"
+            :disabled="jobs.busyJobIds.value.has(job.id)"
             @click="jobs.pauseJob(job)"
           >
             <Pause :size="14" />暂停
@@ -120,12 +145,12 @@ async function openDiscover() {
         <article
           v-for="book in library.books.value"
           :key="book.name"
-          class="library-card glass glass-flat"
-          :class="{ 'clickable-card': true }"
+          class="library-card glass glass-flat clickable-card"
           role="button"
           tabindex="0"
           @click="openBook(book)"
-          @keydown.enter="openBook(book)"
+          @keydown.enter.self="openBook(book)"
+          @keydown.space.self.prevent="openBook(book)"
         >
           <span class="library-cover"
             ><img
@@ -135,7 +160,9 @@ async function openDiscover() {
           /></span>
           <button
             v-if="library.libraryManaging.value"
+            type="button"
             class="delete-badge"
+            :aria-label="`删除 ${book.name}`"
             title="删除本地内容"
             @click.stop="library.deleteBook(book)"
           >
@@ -177,7 +204,7 @@ async function openDiscover() {
       <div v-else class="empty-state tall">
         <LibraryBig :size="32" />
         <p>书库还是空的</p>
-        <button class="text-button" @click="openDiscover">
+        <button type="button" class="text-button" @click="openDiscover">
           去搜索小说 <ChevronRight :size="16" />
         </button>
       </div>
@@ -252,9 +279,17 @@ async function openDiscover() {
   background: var(--danger-9);
 }
 .manage-button:disabled,
-.open-download-button:disabled {
+.open-download-button:disabled,
+.text-button:disabled {
   cursor: not-allowed;
   opacity: 0.45;
+}
+.manage-button:focus-visible,
+.open-download-button:focus-visible,
+.text-button:focus-visible,
+.delete-badge:focus-visible {
+  outline: 2px solid var(--theme-color);
+  outline-offset: 2px;
 }
 .library-downloads {
   margin: 0 0 15px;
@@ -589,6 +624,14 @@ async function openDiscover() {
     padding: 0 8px;
     border-radius: 7px;
     background: #fff0e7;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .manage-button,
+  .open-download-button,
+  .progress i,
+  .delete-badge {
+    transition: none;
   }
 }
 </style>

@@ -28,6 +28,7 @@ import BackButton from "../components/ui/BackButton.vue";
 import { reportError, showToast } from "../composables/useToast";
 import { useBackLayer } from "../desk/backLayers";
 import { useAuth, useWorkspace } from "../desk";
+import { APP_CACHE_KEYS } from "../utils/cache";
 import { nativeErrorMessage } from "../utils/native";
 import {
   formatTicketDate,
@@ -56,11 +57,8 @@ import type {
   TicketWorkResolution,
 } from "../types";
 
-const RESOLUTION_CACHE_KEY = "sf-novel-flow.ticket-resolutions.v3";
-const COVERS_KEY = "sf-novel-flow.ticket-covers.v1";
-const OPTIONS_KEY = "sf-novel-flow.ticket-options.v3";
-const QUOTES_KEY = "sf-novel-flow.ticket-quotes.v1";
 const MAX_QUOTE_LENGTH = 90;
+const QUOTE_SAVE_DELAY_MS = 300;
 const isAndroid = /Android/i.test(navigator.userAgent);
 const COVER_KIND_LABELS: Record<NovelCoverKind, string> = {
   portrait: "竖版",
@@ -92,10 +90,15 @@ const inflight = new Map<string, Promise<TicketWorkResolution>>();
 const coverImages = new Map<string, Promise<HTMLImageElement | null>>();
 let loadGeneration = 0;
 let previewGeneration = 0;
+let backDrawFrame: number | undefined;
+let quoteSaveTimer: number | undefined;
 let dragPointer: number | null = null;
 let dragStartX = 0;
 let dragStartLeft = 0;
 let dragMoved = false;
+let dragResetTimer: number | undefined;
+let programmaticScrollTarget: "front" | "back" | null = null;
+let programmaticScrollTimer: number | undefined;
 
 useBackLayer(
   () => pickerOpen.value,
@@ -104,26 +107,35 @@ useBackLayer(
   },
 );
 
-function restoreCardOptions() {
+/** 安全读取 localStorage 中的普通键值对象；数组或非法 JSON 返回 undefined。 */
+function readStorageMap(key: string): Record<string, unknown> | undefined {
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(OPTIONS_KEY) || "{}");
-    if (!raw || typeof raw !== "object") return;
-    const record = raw as Record<string, unknown>;
-    const style = TICKET_STYLES.find((item) => item.id === record.style);
-    const color = TICKET_COLORS.find((item) => item.id === record.color);
-    if (style) cardOptions.style = style.id;
-    if (color) cardOptions.color = color.id;
-    if (typeof record.showCoverTitle === "boolean") {
-      cardOptions.showCoverTitle = record.showCoverTitle;
-    }
+    const raw: unknown = JSON.parse(localStorage.getItem(key) || "{}");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    return raw as Record<string, unknown>;
   } catch {
-    // 本地偏好损坏时沿用默认外观。
+    return undefined;
+  }
+}
+
+function restoreCardOptions() {
+  const record = readStorageMap(APP_CACHE_KEYS.ticketOptions);
+  if (!record) return;
+  const style = TICKET_STYLES.find((item) => item.id === record.style);
+  const color = TICKET_COLORS.find((item) => item.id === record.color);
+  if (style) cardOptions.style = style.id;
+  if (color) cardOptions.color = color.id;
+  if (typeof record.showCoverTitle === "boolean") {
+    cardOptions.showCoverTitle = record.showCoverTitle;
   }
 }
 
 function persistCardOptions() {
   try {
-    localStorage.setItem(OPTIONS_KEY, JSON.stringify(cardOptions));
+    localStorage.setItem(
+      APP_CACHE_KEYS.ticketOptions,
+      JSON.stringify(cardOptions),
+    );
   } catch {
     // 本地偏好写入失败不影响当前会话。
   }
@@ -146,50 +158,40 @@ function setShowCoverTitle(value: boolean) {
 
 /** 读取上次匹配过的封面与作者，减少重复搜索。 */
 function restoreResolutionCache() {
-  try {
-    const raw: unknown = JSON.parse(
-      localStorage.getItem(RESOLUTION_CACHE_KEY) || "{}",
-    );
-    if (!raw || typeof raw !== "object") return;
-    for (const [key, value] of Object.entries(raw)) {
-      if (!value || typeof value !== "object") continue;
-      const record = value as Record<string, unknown>;
-      const resolution: TicketWorkResolution = {};
-      if (typeof record.cover === "string" && record.cover)
-        resolution.cover = record.cover;
-      if (typeof record.author === "string" && record.author)
-        resolution.author = record.author;
-      if (Array.isArray(record.covers)) {
-        const covers: NovelCoverOption[] = [];
-        for (const item of record.covers) {
-          if (!item || typeof item !== "object") continue;
-          const entry = item as Record<string, unknown>;
-          if (
-            typeof entry.url === "string" &&
-            entry.url &&
-            (entry.kind === "portrait" || entry.kind === "banner")
-          ) {
-            covers.push({ url: entry.url, kind: entry.kind });
-          }
+  const raw = readStorageMap(APP_CACHE_KEYS.ticketResolution);
+  if (!raw) return;
+  for (const [key, value] of Object.entries(raw)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const record = value as Record<string, unknown>;
+    const resolution: TicketWorkResolution = {};
+    if (typeof record.cover === "string" && record.cover)
+      resolution.cover = record.cover;
+    if (typeof record.author === "string" && record.author)
+      resolution.author = record.author;
+    if (Array.isArray(record.covers)) {
+      const covers: NovelCoverOption[] = [];
+      for (const item of record.covers) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const entry = item as Record<string, unknown>;
+        if (
+          typeof entry.url === "string" &&
+          entry.url &&
+          (entry.kind === "portrait" || entry.kind === "banner")
+        ) {
+          covers.push({ url: entry.url, kind: entry.kind });
         }
-        if (covers.length) resolution.covers = covers;
       }
-      if (resolution.cover || resolution.author) resolutions[key] = resolution;
+      if (covers.length) resolution.covers = covers;
     }
-  } catch {
-    // 本地缓存损坏时忽略，仍可通过搜索补全。
+    if (resolution.cover || resolution.author) resolutions[key] = resolution;
   }
 }
 
 function restoreCoverChoices() {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(COVERS_KEY) || "{}");
-    if (!raw || typeof raw !== "object") return;
-    for (const [key, value] of Object.entries(raw)) {
-      if (typeof value === "string" && value) selectedCovers[key] = value;
-    }
-  } catch {
-    // 本地选择损坏时回到默认封面。
+  const raw = readStorageMap(APP_CACHE_KEYS.ticketCovers);
+  if (!raw) return;
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === "string" && value) selectedCovers[key] = value;
   }
 }
 
@@ -197,24 +199,42 @@ function persistCoverChoice(key: string, url: string) {
   if (!key) return;
   selectedCovers[key] = url;
   try {
-    localStorage.setItem(COVERS_KEY, JSON.stringify(selectedCovers));
+    localStorage.setItem(
+      APP_CACHE_KEYS.ticketCovers,
+      JSON.stringify(selectedCovers),
+    );
   } catch {
     // 本地偏好写入失败不影响当前会话。
   }
 }
 
 function restoreQuotes() {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(QUOTES_KEY) || "{}");
-    if (!raw || typeof raw !== "object") return;
-    for (const [key, value] of Object.entries(raw)) {
-      if (typeof value === "string" && value.trim()) {
-        quotes[key] = value.slice(0, MAX_QUOTE_LENGTH);
-      }
+  const raw = readStorageMap(APP_CACHE_KEYS.ticketQuotes);
+  if (!raw) return;
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === "string" && value.trim()) {
+      quotes[key] = value.slice(0, MAX_QUOTE_LENGTH);
     }
-  } catch {
-    // 本地语录损坏时忽略。
   }
+}
+
+/** 立即将当前全部背面语录写回 localStorage。 */
+function flushQuoteStorage() {
+  if (quoteSaveTimer !== undefined) {
+    window.clearTimeout(quoteSaveTimer);
+    quoteSaveTimer = undefined;
+  }
+  try {
+    localStorage.setItem(APP_CACHE_KEYS.ticketQuotes, JSON.stringify(quotes));
+  } catch {
+    // 本地语录写入失败不影响当前会话。
+  }
+}
+
+/** 防抖写入背面语录，避免每次击键同步序列化 localStorage。 */
+function scheduleQuoteSave() {
+  if (quoteSaveTimer !== undefined) window.clearTimeout(quoteSaveTimer);
+  quoteSaveTimer = window.setTimeout(flushQuoteStorage, QUOTE_SAVE_DELAY_MS);
 }
 
 const activeQuote = computed({
@@ -225,11 +245,8 @@ const activeQuote = computed({
     const next = value.slice(0, MAX_QUOTE_LENGTH);
     if (next.trim()) quotes[work.key] = next;
     else delete quotes[work.key];
-    try {
-      localStorage.setItem(QUOTES_KEY, JSON.stringify(quotes));
-    } catch {
-      // 本地语录写入失败不影响当前会话。
-    }
+    scheduleQuoteSave();
+    scheduleBackDraw();
   },
 });
 
@@ -243,15 +260,15 @@ const saveLabel = computed(() => {
 function persistResolution(key: string, resolution: TicketWorkResolution) {
   resolutions[key] = resolution;
   try {
-    const raw: unknown = JSON.parse(
-      localStorage.getItem(RESOLUTION_CACHE_KEY) || "{}",
+    const existing = readStorageMap(APP_CACHE_KEYS.ticketResolution) ?? {};
+    const cache: Record<string, TicketWorkResolution> = {
+      ...(existing as Record<string, TicketWorkResolution>),
+      [key]: resolution,
+    };
+    localStorage.setItem(
+      APP_CACHE_KEYS.ticketResolution,
+      JSON.stringify(cache),
     );
-    const cache: Record<string, TicketWorkResolution> =
-      raw && typeof raw === "object"
-        ? (raw as Record<string, TicketWorkResolution>)
-        : {};
-    cache[key] = resolution;
-    localStorage.setItem(RESOLUTION_CACHE_KEY, JSON.stringify(cache));
   } catch {
     // 本地缓存写入失败不影响当前会话。
   }
@@ -300,6 +317,7 @@ async function resolveRemaining(generation: number) {
   }
 }
 
+/** 按 CORS 匿名模式加载封面图；加载失败时移除缓存条目，允许后续重试。 */
 function loadCover(url?: string) {
   if (!url) return Promise.resolve<HTMLImageElement | null>(null);
   const cached = coverImages.get(url);
@@ -308,7 +326,10 @@ function loadCover(url?: string) {
     const image = new Image();
     image.crossOrigin = "anonymous";
     image.onload = () => resolve(image);
-    image.onerror = () => resolve(null);
+    image.onerror = () => {
+      if (coverImages.get(url) === request) coverImages.delete(url);
+      resolve(null);
+    };
     image.src = url;
   });
   coverImages.set(url, request);
@@ -381,6 +402,7 @@ function setCover(url: string) {
   persistCoverChoice(work.key, url);
 }
 
+/** 按指定作品构造票面绘制数据，直接按 `work.key` 读取对应语录，避免跨作品串用。 */
 function buildCardData(work: TicketWork): TicketCardData {
   return {
     title: work.title,
@@ -390,8 +412,51 @@ function buildCardData(work: TicketWork): TicketCardData {
     totalTickets: work.totalTickets,
     firstDateLabel: formatTicketDate(work.firstDate),
     numberLabel: `No.${String(work.number).padStart(6, "0")}`,
-    quote: activeQuote.value.trim() || undefined,
+    quote: (quotes[work.key] ?? "").trim() || undefined,
   };
+}
+
+/** 将已绘制好的正/反面画布直接位图拷贝到放大弹窗画布，避免重复全量绘制。 */
+function syncZoomCanvas() {
+  const zoom = zoomCanvas.value;
+  const source =
+    activeSide.value === "back" ? backCanvas.value : previewCanvas.value;
+  if (!zoom || !source || !source.width || !source.height) return;
+  zoom.width = source.width;
+  zoom.height = source.height;
+  const context = zoom.getContext("2d");
+  if (!context) return;
+  context.clearRect(0, 0, zoom.width, zoom.height);
+  context.drawImage(source, 0, 0);
+}
+
+/** 仅重绘背面画布（以及已打开的背面放大画布），用于语录编辑的高频更新。 */
+async function drawBackOnly() {
+  const work = selectedWork.value;
+  const back = backCanvas.value;
+  if (!work || !back) return;
+  const generation = previewGeneration;
+  const cover = await loadCover(activeCoverUrl.value);
+  if (generation !== previewGeneration || backCanvas.value !== back) return;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  const orientation = previewOrientation.value;
+  const size = ticketSize(cardOptions, cover, orientation);
+  back.width = size.width * ratio;
+  back.height = size.height * ratio;
+  const context = back.getContext("2d");
+  if (!context) return;
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  paintTicketBack(context, buildCardData(work), cover, cardOptions, orientation);
+  if (zoomOpen.value && activeSide.value === "back") syncZoomCanvas();
+}
+
+/** 使用 rAF 合并连续语录输入，每帧最多重绘一次背面。 */
+function scheduleBackDraw() {
+  if (backDrawFrame !== undefined) return;
+  backDrawFrame = window.requestAnimationFrame(() => {
+    backDrawFrame = undefined;
+    void drawBackOnly();
+  });
 }
 
 async function drawPreview() {
@@ -413,14 +478,10 @@ async function drawPreview() {
   const orientation = previewOrientation.value;
   const size = ticketSize(cardOptions, cover, orientation);
   const data = buildCardData(work);
-  const zoom = zoomCanvas.value;
-  const zoomSide = activeSide.value;
-  const targets: { canvas: HTMLCanvasElement; back: boolean }[] = [
+  for (const target of [
     { canvas: front, back: false },
     { canvas: back, back: true },
-  ];
-  if (zoom) targets.push({ canvas: zoom, back: zoomSide === "back" });
-  for (const target of targets) {
+  ]) {
     const canvas = target.canvas;
     canvas.width = size.width * ratio;
     canvas.height = size.height * ratio;
@@ -433,6 +494,7 @@ async function drawPreview() {
       paintTicket(context, data, cover, cardOptions, orientation);
     }
   }
+  if (zoomOpen.value) syncZoomCanvas();
 }
 
 async function loadLogs() {
@@ -440,6 +502,7 @@ async function loadLogs() {
   loading.value = true;
   error.value = "";
   attempted.clear();
+  coverImages.clear();
   try {
     const list = await invoke<TicketLog[]>("get_ticket_logs");
     if (generation !== loadGeneration) return;
@@ -458,7 +521,16 @@ async function loadLogs() {
   }
 }
 
+function clearProgrammaticScroll() {
+  programmaticScrollTarget = null;
+  if (programmaticScrollTimer !== undefined) {
+    window.clearTimeout(programmaticScrollTimer);
+    programmaticScrollTimer = undefined;
+  }
+}
+
 function selectWork(work: TicketWork) {
+  clearProgrammaticScroll();
   selectedKey.value = work.key;
   activeSide.value = "front";
   stageViewport.value?.scrollTo({ left: 0 });
@@ -470,6 +542,11 @@ function scrollToSide(side: "front" | "back") {
   activeSide.value = side;
   if (!viewport) return;
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  clearProgrammaticScroll();
+  if (!reduced) {
+    programmaticScrollTarget = side;
+    programmaticScrollTimer = window.setTimeout(clearProgrammaticScroll, 450);
+  }
   viewport.scrollTo({
     left: side === "back" ? viewport.clientWidth : 0,
     behavior: reduced ? "auto" : "smooth",
@@ -480,6 +557,14 @@ function onStageScroll() {
   const viewport = stageViewport.value;
   if (!viewport || dragging.value) return;
   const width = viewport.clientWidth || 1;
+  if (programmaticScrollTarget !== null) {
+    const arrived =
+      programmaticScrollTarget === "front"
+        ? viewport.scrollLeft <= 2
+        : Math.abs(viewport.scrollLeft - width) <= 2;
+    if (arrived) clearProgrammaticScroll();
+    return;
+  }
   activeSide.value = viewport.scrollLeft > width / 2 ? "back" : "front";
 }
 
@@ -497,6 +582,11 @@ function onStageClick(event: MouseEvent) {
 function onStagePointerDown(event: PointerEvent) {
   if (event.pointerType !== "mouse" || event.button !== 0) return;
   if ((event.target as HTMLElement).closest(".side-indicator")) return;
+  clearProgrammaticScroll();
+  if (dragResetTimer !== undefined) {
+    window.clearTimeout(dragResetTimer);
+    dragResetTimer = undefined;
+  }
   const viewport = event.currentTarget as HTMLElement;
   dragging.value = true;
   dragMoved = false;
@@ -522,6 +612,13 @@ function onStagePointerEnd(event: PointerEvent) {
   viewport.style.scrollSnapType = "";
   if (viewport.hasPointerCapture(event.pointerId)) {
     viewport.releasePointerCapture(event.pointerId);
+  }
+  if (dragMoved) {
+    if (dragResetTimer !== undefined) window.clearTimeout(dragResetTimer);
+    dragResetTimer = window.setTimeout(() => {
+      dragMoved = false;
+      dragResetTimer = undefined;
+    }, 0);
   }
   const width = viewport.clientWidth || 1;
   scrollToSide(viewport.scrollLeft > width / 2 ? "back" : "front");
@@ -555,38 +652,61 @@ function blobToBase64(blob: Blob) {
   });
 }
 
+/**
+ * 导出当前纪念票为 2 倍分辨率 PNG。
+ *
+ * 异步开始前完整快照作品、正反面、样式、方向、封面与票面数据，防止导出期间切换
+ * 作品拼出跨作品混血图片；结束时在 `finally` 清零临时画布尺寸以释放显存。
+ */
 async function saveTicket() {
   const work = selectedWork.value;
   if (!work || saving.value) return;
+  const snapshot = {
+    work: { ...work },
+    side: activeSide.value,
+    options: { ...cardOptions },
+    orientation: previewOrientation.value,
+    coverUrl: activeCoverUrl.value,
+    data: buildCardData(work),
+  };
   saving.value = true;
+  let exportCanvas: HTMLCanvasElement | undefined;
   try {
-    await resolveWork(work);
-    const cover = await loadCover(activeCoverUrl.value);
-    const canvas = document.createElement("canvas");
-    const orientation = previewOrientation.value;
-    const side = activeSide.value;
-    const size = ticketSize(cardOptions, cover, orientation);
+    const resolution = await resolveWork(snapshot.work);
+    const coverUrl = snapshot.coverUrl ?? resolution.cover;
+    const data: TicketCardData = {
+      ...snapshot.data,
+      author: snapshot.data.author ?? resolution.author,
+    };
+    const cover = await loadCover(coverUrl);
+    exportCanvas = document.createElement("canvas");
+    const size = ticketSize(snapshot.options, cover, snapshot.orientation);
     const scale = 2;
-    canvas.width = size.width * scale;
-    canvas.height = size.height * scale;
-    const context = canvas.getContext("2d");
+    exportCanvas.width = size.width * scale;
+    exportCanvas.height = size.height * scale;
+    const context = exportCanvas.getContext("2d");
     if (!context) throw new Error("当前设备无法生成纪念票");
     context.scale(scale, scale);
-    const data = buildCardData(work);
-    if (side === "front") {
-      paintTicket(context, data, cover, cardOptions, orientation);
+    if (snapshot.side === "front") {
+      paintTicket(context, data, cover, snapshot.options, snapshot.orientation);
     } else {
-      paintTicketBack(context, data, cover, cardOptions, orientation);
+      paintTicketBack(
+        context,
+        data,
+        cover,
+        snapshot.options,
+        snapshot.orientation,
+      );
     }
-    const dataUrl = await blobToBase64(await canvasToBlob(canvas));
-    const fileName = ticketFileName(work, side === "back");
+    const dataUrl = await blobToBase64(await canvasToBlob(exportCanvas));
+    const fileName = ticketFileName(snapshot.work, snapshot.side === "back");
     if (isAndroid) {
       await invoke("save_ticket_to_gallery", { fileName, data: dataUrl });
       showToast("已保存到相册", "success");
       return;
     }
     const target = await save({
-      title: side === "back" ? "保存纪念票背面" : "保存纪念票",
+      title: snapshot.side === "back" ? "保存纪念票背面" : "保存纪念票",
       defaultPath: fileName,
       filters: [{ name: "PNG 图片", extensions: ["png"] }],
     });
@@ -595,10 +715,17 @@ async function saveTicket() {
       ? target
       : `${target}.png`;
     await invoke("write_ticket_image", { path, data: dataUrl });
-    showToast(side === "back" ? "纪念票背面已保存" : "纪念票已保存", "success");
+    showToast(
+      snapshot.side === "back" ? "纪念票背面已保存" : "纪念票已保存",
+      "success",
+    );
   } catch (err) {
     reportError(err, "保存纪念票失败");
   } finally {
+    if (exportCanvas) {
+      exportCanvas.width = 0;
+      exportCanvas.height = 0;
+    }
     saving.value = false;
   }
 }
@@ -615,11 +742,22 @@ onMounted(() => {
 onBeforeUnmount(() => {
   loadGeneration += 1;
   previewGeneration += 1;
+  if (backDrawFrame !== undefined) {
+    window.cancelAnimationFrame(backDrawFrame);
+    backDrawFrame = undefined;
+  }
+  if (quoteSaveTimer !== undefined) flushQuoteStorage();
+  if (dragResetTimer !== undefined) {
+    window.clearTimeout(dragResetTimer);
+    dragResetTimer = undefined;
+  }
+  clearProgrammaticScroll();
+  coverImages.clear();
 });
 
 watch(
   [
-    selectedKey,
+    selectedWork,
     previewCanvas,
     backCanvas,
     () => auth.accountProfile.value?.nickName,
@@ -628,7 +766,6 @@ watch(
       selectedWork.value
         ? resolutions[selectedWork.value.key]?.author
         : undefined,
-    () => activeQuote.value,
     () => previewOrientation.value,
     () => cardOptions.style,
     () => cardOptions.color,
@@ -645,7 +782,7 @@ watch(
   async (open) => {
     if (!open) return;
     await nextTick();
-    void drawPreview();
+    syncZoomCanvas();
   },
   { flush: "post" },
 );
@@ -698,6 +835,7 @@ watch(
                 v-if="resolutions[work.key]?.cover"
                 :src="resolutions[work.key]?.cover"
                 alt=""
+                crossorigin="anonymous"
                 loading="lazy"
               />
               <BookOpen v-else-if="work.mediaType === 'novel'" :size="18" />
@@ -729,6 +867,7 @@ watch(
               v-if="resolutions[selectedWork.key]?.cover"
               :src="resolutions[selectedWork.key]?.cover"
               alt=""
+              crossorigin="anonymous"
             />
             <BookOpen
               v-else-if="selectedWork.mediaType === 'novel'"
@@ -765,6 +904,7 @@ watch(
             @pointermove="onStagePointerMove"
             @pointerup="onStagePointerEnd"
             @pointercancel="onStagePointerEnd"
+            @lostpointercapture="onStagePointerEnd"
           >
             <div class="ticket-track">
               <div class="ticket-slide">
@@ -826,7 +966,12 @@ watch(
                 @click="setCover(option.url)"
               >
                 <span class="cover-thumb">
-                  <img :src="option.url" alt="" loading="lazy" />
+                  <img
+                    :src="option.url"
+                    alt=""
+                    crossorigin="anonymous"
+                    loading="lazy"
+                  />
                 </span>
                 <span>{{ coverKindLabel(option.kind) }}</span>
               </button>
@@ -876,16 +1021,7 @@ watch(
                 :style="{ background: color.swatch }"
                 :class="{
                   active: cardOptions.color === color.id,
-                  light: [
-                    'leaf',
-                    'orange',
-                    'tangerine',
-                    'cyan',
-                    'jade',
-                    'blossom',
-                    'sky',
-                    'paper',
-                  ].includes(color.id),
+                  light: color.darkCheck,
                 }"
                 @click="setColor(color.id)"
               >
@@ -946,6 +1082,7 @@ watch(
                   v-if="resolutions[work.key]?.cover"
                   :src="resolutions[work.key]?.cover"
                   alt=""
+                  crossorigin="anonymous"
                   loading="lazy"
                 />
                 <BookOpen v-else-if="work.mediaType === 'novel'" :size="22" />
@@ -1162,7 +1299,7 @@ watch(
   margin-top: 2px;
 }
 .album-item:hover {
-  background: rgba(255, 255, 255, 0.6);
+  background: var(--gray-3);
 }
 .album-item.active {
   border-color: var(--brand-6);
@@ -1417,7 +1554,7 @@ watch(
   border-radius: 50%;
   color: #fff;
   box-shadow:
-    inset 0 0 0 1px rgba(60, 40, 30, 0.12),
+    inset 0 0 0 1px rgba(var(--glass-ink), 0.14),
     0 1px 3px rgba(var(--glass-ink), 0.16);
   place-items: center;
   transition:
@@ -1425,14 +1562,14 @@ watch(
     box-shadow 150ms ease;
 }
 .swatches button.light {
-  color: var(--gray-12);
+  color: #2f2722;
 }
 .swatches button:hover {
   transform: translateY(-1px);
 }
 .swatches button.active {
   box-shadow:
-    0 0 0 2px #fff,
+    0 0 0 2px var(--gray-1),
     0 0 0 4px var(--brand-10);
 }
 .quote-input {
@@ -1446,7 +1583,7 @@ watch(
   color: var(--gray-12);
   background: var(--gray-1);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.45;
   resize: none;
   transition:
@@ -1487,7 +1624,7 @@ watch(
 }
 .cover-options button:hover {
   color: var(--gray-12);
-  background: rgba(255, 255, 255, 0.56);
+  background: var(--gray-3);
 }
 .cover-options button.active {
   border-color: var(--brand-6);
@@ -1546,6 +1683,7 @@ watch(
 }
 .refresh-button:focus-visible,
 .album-item:focus-visible,
+.title-switch:focus-visible,
 .segmented button:focus-visible,
 .swatches button:focus-visible,
 .cover-options button:focus-visible,
@@ -1623,11 +1761,11 @@ watch(
   flex: none;
   align-items: stretch;
   padding: 0;
-  border: 1px solid rgba(137, 76, 55, 0.14);
+  border: 1px solid var(--gray-5);
   border-radius: 18px;
   color: inherit;
-  background: var(--paper);
-  box-shadow: 0 10px 22px -14px rgba(137, 76, 55, 0.22);
+  background: var(--gray-2);
+  box-shadow: 0 10px 22px -14px rgba(var(--glass-ink), 0.22);
   text-align: left;
   transition:
     transform var(--duration-fast) var(--ease-out),
@@ -1637,8 +1775,8 @@ watch(
 }
 .work-card:hover {
   transform: translateY(-1px);
-  border-color: rgba(226, 148, 100, 0.48);
-  box-shadow: 0 14px 26px -14px rgba(137, 76, 55, 0.28);
+  border-color: var(--brand-6);
+  box-shadow: 0 14px 26px -14px rgba(var(--glass-ink), 0.28);
 }
 .work-card:active {
   transform: scale(0.985);
@@ -1650,7 +1788,7 @@ watch(
 .work-card.active {
   border-color: var(--brand-9);
   background: linear-gradient(to right, var(--gray-1) 50%, var(--brand-9) 50%);
-  box-shadow: 0 14px 26px -14px rgba(201, 111, 72, 0.36);
+  box-shadow: 0 14px 26px -14px color-mix(in srgb, var(--brand-10) 36%, transparent);
 }
 .work-card-main {
   display: flex;
@@ -1660,7 +1798,7 @@ watch(
   gap: 12px;
   padding: 10px 12px 10px 10px;
   border-radius: 17px 0 0 17px;
-  background: var(--paper);
+  background: var(--gray-2);
   transition: background-color var(--duration-fast) var(--ease-out);
 }
 .work-card.active .work-card-main {
@@ -1676,8 +1814,8 @@ watch(
   color: var(--gray-11);
   background: linear-gradient(155deg, var(--gray-3), var(--gray-5));
   box-shadow:
-    0 6px 14px -8px rgba(67, 48, 43, 0.42),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+    0 6px 14px -8px rgba(var(--glass-ink), 0.35),
+    inset 0 0 0 1px var(--glass-border);
   place-items: center;
 }
 .work-card-cover img {
@@ -1700,7 +1838,7 @@ watch(
   display: -webkit-box;
   overflow: hidden;
   color: var(--gray-12);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.38;
   -webkit-box-orient: vertical;
@@ -1747,7 +1885,7 @@ watch(
   justify-content: center;
   gap: 3px;
   padding: 10px 8px;
-  border-left: 1px solid rgba(137, 76, 55, 0.08);
+  border-left: 1px solid var(--gray-4);
   border-radius: 0 17px 17px 0;
   background: var(--brand-2);
   white-space: nowrap;
@@ -1764,15 +1902,17 @@ watch(
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  color: #fff;
-  background: rgba(255, 255, 255, 0.24);
+  color: var(--on-brand);
+  background: color-mix(in srgb, var(--on-brand) 24%, transparent);
   place-items: center;
-  animation: picker-check-in 240ms
-    linear(0, 0.56 18%, 0.9 38%, 1.04 62%, 0.995 82%, 1) both;
+  animation:
+    picker-check-fade 160ms ease-out both,
+    picker-check-scale 240ms
+      linear(0, 0.56 18%, 0.9 38%, 1.04 62%, 0.995 82%, 1) both;
 }
 .work-card-tickets {
   color: var(--brand-11);
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -1796,15 +1936,19 @@ watch(
   background: var(--brand-9);
 }
 .work-card.active .work-card-tickets {
-  color: #fff;
+  color: var(--on-brand);
 }
 .work-card.active .work-card-unit,
 .work-card.active .work-card-unit svg {
-  color: rgba(255, 255, 255, 0.92);
+  color: color-mix(in srgb, var(--on-brand) 92%, transparent);
 }
-@keyframes picker-check-in {
+@keyframes picker-check-fade {
   from {
     opacity: 0;
+  }
+}
+@keyframes picker-check-scale {
+  from {
     transform: scale(0.7);
   }
 }
@@ -1925,7 +2069,7 @@ watch(
     display: -webkit-box;
     overflow: hidden;
     color: var(--gray-12);
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 600;
     line-height: 1.35;
     -webkit-box-orient: vertical;
@@ -2034,7 +2178,8 @@ watch(
   .picker-leave-active {
     transition: none;
   }
-  .work-card-check {
+  .work-card-check,
+  .spin {
     animation: none;
   }
 }

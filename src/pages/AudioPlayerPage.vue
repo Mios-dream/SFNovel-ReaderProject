@@ -1,4 +1,9 @@
 <script setup lang="ts">
+/**
+ * 有声书播放页：支持本地与在线音频流式播放、倍速与音量偏好持久化、
+ * 基于墙上时钟校准的睡眠定时、播放进度记忆、MediaSession 系统媒体控制、
+ * 虚拟化章节目录抽屉与 VIP 章节购买。
+ */
 import {
   computed,
   nextTick,
@@ -27,18 +32,24 @@ import {
   Volume2,
   X,
 } from "@lucide/vue";
-import AudioPlayerDrawer from "../components/AudioPlayerDrawer.vue";
-import ChapterPurchaseCard, {
-  type PurchaseScope,
-} from "../components/ChapterPurchaseCard.vue";
+import ChapterPurchaseCard from "../components/ChapterPurchaseCard.vue";
 import ChapterPurchaseModal from "../components/ChapterPurchaseModal.vue";
 import DrawerShell from "../components/DrawerShell.vue";
 import ModalShell from "../components/ModalShell.vue";
 import BackButton from "../components/ui/BackButton.vue";
 import IconButton from "../components/ui/IconButton.vue";
+import {
+  useChapterPurchase,
+  type LockedChapterItem,
+} from "../composables/useChapterPurchase";
 import { useVirtualRows } from "../composables/useVirtualRows";
 import { reportError, showToast } from "../composables/useToast";
-import { nativeErrorMessage } from "../utils/native";
+import {
+  APP_CACHE_KEYS,
+  readReadingProgress,
+  readingProgressKey,
+  writeReadingProgress,
+} from "../utils/cache";
 import { asRecord, readPreference, writePreference } from "../utils/preferences";
 
 import { useAuth, useLibrary, useOnline, useWorkspace } from "../desk";
@@ -49,7 +60,7 @@ const library = useLibrary();
 const reading = useOnline();
 const workspace = useWorkspace();
 
-const AUDIO_PLAYER_PREFERENCES_KEY = "sf-novel-flow.audio-player-preferences";
+const AUDIO_PLAYER_PREFERENCES_KEY = APP_CACHE_KEYS.audioPreferences;
 const playbackRates = [1, 1.25, 1.5, 2] as const;
 const defaultAudioPreferences = {
   volume: 0.8,
@@ -65,15 +76,14 @@ const sleepTimerOptions = [
   { kind: "minutes", amount: 120, label: "播放 2 小时" },
   { kind: "minutes", amount: 180, label: "播放 3 小时" },
 ] as const;
+
 type AudioPlayerPreferences = typeof defaultAudioPreferences;
 type SleepTimerOption = (typeof sleepTimerOptions)[number];
-type SleepTimerState = {
-  kind: SleepTimerOption["kind"];
-  total: number;
-  remaining: number;
-};
+type SleepTimerState =
+  | { kind: "chapters"; total: number; remaining: number }
+  | { kind: "minutes"; total: number; remaining: number; endsAt: number };
 
-/** 校验存量偏好：倍速必须是预设值，音量必须落在 [0,1]。 */
+/** 校验存量偏好：倍速必须是预设值，音量必须落在 [0, 1]。 */
 function sanitizeAudioPreferences(raw: unknown): AudioPlayerPreferences {
   const parsed = asRecord(raw) as Partial<AudioPlayerPreferences>;
   return {
@@ -120,6 +130,16 @@ const cover = computed(() =>
     ? reading.onlineBook.value?.novelCover
     : library.localBook.value?.audio?.cover,
 );
+const bookProgressKey = computed(() => {
+  if (online.value) {
+    const id =
+      reading.onlineBook.value?.mediaId || reading.onlineBook.value?.novelId;
+    return id ? readingProgressKey("online", `audio:${id}`) : "";
+  }
+  const name = library.localBook.value?.name;
+  return name ? readingProgressKey("local", `audio:${name}`) : "";
+});
+
 type ReaderAudioTrack = {
   key: string;
   id?: number;
@@ -131,6 +151,7 @@ type ReaderAudioTrack = {
   needFireMoney?: number;
   originNeedFireMoney?: number;
 };
+
 const tracks = computed<ReaderAudioTrack[]>(() => {
   if (online.value)
     return reading.audioChapters.value.map((chapter) => ({
@@ -149,8 +170,10 @@ const tracks = computed<ReaderAudioTrack[]>(() => {
     href: track.href,
   }));
 });
+
 const initialTrackIndex = computed(() => library.localAudioTrackIndex.value);
 const onlineDirectoryReady = ref(false);
+
 watch(
   () => ({
     ready: onlineDirectoryReady.value,
@@ -183,7 +206,9 @@ const playbackRate = ref(savedAudioPreferences.playbackRate);
 const autoPlayNext = ref(savedAudioPreferences.autoPlayNext);
 const timerMenuOpen = ref(false);
 const desktopSettingsOpen = ref(false);
-const desktopPlaylistOpen = ref(false);
+const mobileSettingsOpen = ref(false);
+const playlistOpen = ref(false);
+
 /** 播放列表行高，必须与 `.track-row` 的 CSS 及虚拟列表保持一致。 */
 const TRACK_ROW_HEIGHT = 54;
 /** 虚拟列表上下各多渲染的行数，用于抵消快速滚动时的空白。 */
@@ -207,13 +232,9 @@ const desktopSettingsPanel = ref<HTMLElement>();
 const desktopSettingsStyle = ref<Record<string, string>>({
   visibility: "hidden",
 });
+
 const sleepTimer = ref<SleepTimerState>();
 const sleepTimerSelection = ref<SleepTimerOption>(sleepTimerOptions[0]);
-type MobileDrawer = "settings" | "playlist";
-
-const mobileDrawer = ref<MobileDrawer | null>(null);
-const mobileSettingsOpen = computed(() => mobileDrawer.value === "settings");
-const playlistOpen = computed(() => mobileDrawer.value === "playlist");
 const chapterTimerOptions = sleepTimerOptions.filter(
   (option) => option.kind === "chapters",
 );
@@ -224,49 +245,55 @@ const compactViewport = ref(
   typeof window !== "undefined" &&
     window.matchMedia("(max-width: 800px)").matches,
 );
-type AudioPurchaseRequest = {
-  scope: PurchaseScope;
-  chapterIds: number[];
-  chapterCount: number;
-  chapterTitle?: string;
-  totalPrice: number;
-  originTotalPrice: number;
-};
+
 const currentTrack = computed(() => tracks.value[trackIndex.value]);
 const purchaseSheetOpen = ref(false);
-const purchaseRequest = ref<AudioPurchaseRequest | null>(null);
-const purchasingTrack = ref(false);
 
+/** 判断音轨是否为未解锁的在线 VIP 章节。 */
 function isTrackLocked(track?: ReaderAudioTrack) {
   return Boolean(online.value && track?.isVip && !track.isUnlocked);
 }
 
 const currentTrackLocked = computed(() => isTrackLocked(currentTrack.value));
-const allLockedTracks = computed(() =>
-  tracks.value.filter(
-    (track) =>
-      isTrackLocked(track) && typeof track.id === "number" && track.id > 0,
-  ),
+const allLockedTracks = computed<LockedChapterItem[]>(() =>
+  tracks.value
+    .filter(
+      (track): track is ReaderAudioTrack & { id: number } =>
+        isTrackLocked(track) && typeof track.id === "number" && track.id > 0,
+    )
+    .map((track) => {
+      const price = Math.max(0, track.needFireMoney ?? 0);
+      return {
+        id: track.id,
+        title: track.title,
+        price,
+        originPrice: Math.max(price, track.originNeedFireMoney ?? 0),
+      };
+    }),
 );
-const allLockedCount = computed(() => allLockedTracks.value.length);
-const allLockedPrice = computed(() =>
-  allLockedTracks.value.reduce(
-    (sum, track) => sum + Math.max(0, track.needFireMoney ?? 0),
-    0,
-  ),
-);
-const allLockedOriginPrice = computed(() =>
-  allLockedTracks.value.reduce((sum, track) => {
-    const price = Math.max(0, track.needFireMoney ?? 0);
-    return sum + Math.max(price, track.originNeedFireMoney ?? 0);
-  }, 0),
-);
+
+const {
+  purchaseRequest,
+  purchasing: purchasingTrack,
+  allLockedCount,
+  allLockedPrice,
+  requestPurchase,
+  confirmPurchase: confirmAudioPurchase,
+  clearPurchaseRequest,
+} = useChapterPurchase({
+  mediaType: "audio",
+  lockedChapters: () => allLockedTracks.value,
+  onPurchased: async () => {
+    purchaseSheetOpen.value = false;
+    await selectTrack(trackIndex.value, true);
+  },
+});
 
 function openAudioPurchaseSheet() {
   if (!currentTrackLocked.value) return;
-  closeMobileDrawers();
   desktopSettingsOpen.value = false;
-  desktopPlaylistOpen.value = false;
+  mobileSettingsOpen.value = false;
+  playlistOpen.value = false;
   timerMenuOpen.value = false;
   purchaseSheetOpen.value = true;
   if (auth.auth.value.appAuthenticated) {
@@ -274,65 +301,33 @@ function openAudioPurchaseSheet() {
   }
 }
 
-function requestAudioPurchase(scope: PurchaseScope = "single") {
+/** 发起当前锁定有声章节的单章或全本购买确认。 */
+function requestAudioPurchase(scope: "single" | "all" = "single") {
   const track = currentTrack.value;
   if (!currentTrackLocked.value || !track?.id) return;
   if (!auth.auth.value.appAuthenticated) {
     auth.openAppCredentials();
     return;
   }
-  if (scope === "all" && allLockedCount.value > 1) {
-    purchaseRequest.value = {
-      scope: "all",
-      chapterIds: allLockedTracks.value
-        .map((item) => item.id)
-        .filter((id): id is number => typeof id === "number" && id > 0),
-      chapterCount: allLockedCount.value,
-      totalPrice: allLockedPrice.value,
-      originTotalPrice: allLockedOriginPrice.value,
-    };
-  } else {
-    const price = Math.max(0, track.needFireMoney ?? 0);
-    purchaseRequest.value = {
-      scope: "single",
-      chapterIds: [track.id],
-      chapterCount: 1,
-      chapterTitle: track.title,
-      totalPrice: price,
-      originTotalPrice: Math.max(price, track.originNeedFireMoney ?? 0),
-    };
-  }
-  void auth.loadAccountProfile(true);
-}
-
-async function confirmAudioPurchase() {
-  const request = purchaseRequest.value;
-  const currentBook = reading.onlineBook.value;
-  if (!request || !currentBook || purchasingTrack.value) return;
-  purchasingTrack.value = true;
-  try {
-    await reading.purchaseChapters(currentBook, "audio", request.chapterIds);
-    purchaseRequest.value = null;
-    purchaseSheetOpen.value = false;
-    showToast(
-      request.scope === "all"
-        ? `已购买全部 ${request.chapterCount} 章`
-        : "购买成功",
-    );
-    await selectTrack(trackIndex.value, true);
-  } catch (error) {
-    showToast(nativeErrorMessage(error, "购买章节失败"), "error");
-  } finally {
-    purchasingTrack.value = false;
-  }
+  const price = Math.max(0, track.needFireMoney ?? 0);
+  requestPurchase(
+    {
+      id: track.id,
+      title: track.title,
+      price,
+      originPrice: Math.max(price, track.originNeedFireMoney ?? 0),
+    },
+    scope,
+  );
 }
 
 watch(currentTrackLocked, (locked) => {
   if (!locked) {
     purchaseSheetOpen.value = false;
-    purchaseRequest.value = null;
+    clearPurchaseRequest();
   }
 });
+
 const currentTrackHref = computed(() => {
   const track = currentTrack.value;
   if (!track) return undefined;
@@ -342,6 +337,7 @@ const currentTrackHref = computed(() => {
     return undefined;
   return onlineTrack.url;
 });
+
 const onlineLoading = computed(
   () =>
     online.value &&
@@ -353,8 +349,15 @@ const playbackLoading = computed(
 
 let compactViewportQuery: MediaQueryList | undefined;
 let pendingPlay = false;
-let sleepTimerTimeout: number | undefined;
 let sleepTimerInterval: number | undefined;
+let progressSaveTimer: number | undefined;
+let unmounted = false;
+/** 单调递增的播放请求令牌，丢弃被切轨或暂停打断的旧 `play()` 承诺。 */
+let playToken = 0;
+/** 单调递增的切轨请求令牌，确保连续切歌时以最后一次选择为准。 */
+let selectTrackToken = 0;
+/** 待恢复播放位置的目标音轨与秒数；元数据就绪后生效一次。 */
+let pendingRestoreTarget: { trackKey: string; seconds: number } | null = null;
 
 const sleepTimerLabel = computed(() => {
   const timer = sleepTimer.value;
@@ -364,7 +367,7 @@ const sleepTimerLabel = computed(() => {
     const hours = Math.ceil(timer.remaining / 3600);
     return `${hours} 小时`;
   }
-  return `${Math.ceil(timer.remaining / 60)} 分钟`;
+  return `${Math.max(1, Math.ceil(timer.remaining / 60))} 分钟`;
 });
 
 function applyAudioPreferences() {
@@ -381,13 +384,51 @@ function saveAudioPreferences() {
   } satisfies AudioPlayerPreferences);
 }
 
+/**
+ * 持久化当前有声书的章节与播放进度（秒数写入 `pageIndex`，比例写入 `scrollRatio`）。
+ *
+ * @param immediate 为 `true` 时立即写入，否则按 2 秒节流防抖。
+ */
+function persistAudioProgress(immediate = false) {
+  if (currentTrackLocked.value) return;
+  const key = bookProgressKey.value;
+  const track = currentTrack.value;
+  if (!key || !track) return;
+  const chapterId = track.id ?? trackIndex.value;
+  const effectiveTime =
+    pendingRestoreTarget && pendingRestoreTarget.trackKey === track.key
+      ? pendingRestoreTarget.seconds
+      : currentTime.value;
+  const seconds = Math.max(0, Math.floor(effectiveTime));
+  const ratio = duration.value > 0 ? effectiveTime / duration.value : 0;
+  const save = () => {
+    if (currentTrackLocked.value) return;
+    writeReadingProgress(key, {
+      chapterId,
+      chapterTitle: track.title,
+      scrollRatio: ratio,
+      pageIndex: seconds,
+    });
+  };
+  if (immediate) {
+    window.clearTimeout(progressSaveTimer);
+    progressSaveTimer = undefined;
+    save();
+    return;
+  }
+  if (unmounted || progressSaveTimer !== undefined) return;
+  progressSaveTimer = window.setTimeout(() => {
+    progressSaveTimer = undefined;
+    save();
+  }, 2000);
+}
+
 function syncCompactViewport() {
   compactViewport.value = compactViewportQuery?.matches ?? false;
   if (compactViewport.value) {
     desktopSettingsOpen.value = false;
-    desktopPlaylistOpen.value = false;
   } else {
-    closeMobileDrawers();
+    mobileSettingsOpen.value = false;
   }
 }
 
@@ -454,11 +495,100 @@ function teardownViewportListeners() {
   );
 }
 
+/** 将当前曲目元数据同步给系统 MediaSession。 */
+function syncMediaSessionMetadata() {
+  if (
+    typeof navigator === "undefined" ||
+    !("mediaSession" in navigator) ||
+    typeof MediaMetadata === "undefined"
+  ) {
+    return;
+  }
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: currentTrack.value?.title || bookName.value,
+      artist: author.value || "",
+      album: bookName.value,
+      artwork: cover.value ? [{ src: cover.value }] : [],
+    });
+  } catch {
+    // 忽略部分 WebView 对 MediaMetadata 的兼容性异常。
+  }
+}
+
+/** 将当前播放状态同步给系统 MediaSession。 */
+function syncMediaSessionPlaybackState() {
+  if (typeof navigator === "undefined" || !("mediaSession" in navigator))
+    return;
+  try {
+    navigator.mediaSession.playbackState = playing.value ? "playing" : "paused";
+  } catch {
+    // 忽略不支持 playbackState 的环境。
+  }
+}
+
+/** 安全注册或清理单个 MediaSession 动作处理器。 */
+function setMediaSessionAction(
+  action: MediaSessionAction,
+  handler: MediaSessionActionHandler | null,
+) {
+  if (typeof navigator === "undefined" || !("mediaSession" in navigator))
+    return;
+  try {
+    navigator.mediaSession.setActionHandler(action, handler);
+  } catch {
+    // 部分平台未实现全部媒体动作（如 seekto），静默忽略。
+  }
+}
+
+/** 注册系统媒体通知栏与硬件按键控制。 */
+function setupMediaSession() {
+  syncMediaSessionMetadata();
+  syncMediaSessionPlaybackState();
+  setMediaSessionAction("play", () => {
+    if (!playing.value) togglePlayback();
+  });
+  setMediaSessionAction("pause", () => {
+    if (playing.value) pause();
+  });
+  setMediaSessionAction("previoustrack", () => {
+    if (tracks.value.length) previous();
+  });
+  setMediaSessionAction("nexttrack", () => {
+    if (tracks.value.length) next();
+  });
+  setMediaSessionAction("seekto", (details) => {
+    if (
+      typeof details.seekTime === "number" &&
+      Number.isFinite(details.seekTime) &&
+      !currentTrackLocked.value
+    ) {
+      commitSeek(details.seekTime);
+    }
+  });
+}
+
+/** 卸载时清理 MediaSession 回调与元数据，避免持有已卸载组件闭包。 */
+function teardownMediaSession() {
+  setMediaSessionAction("play", null);
+  setMediaSessionAction("pause", null);
+  setMediaSessionAction("previoustrack", null);
+  setMediaSessionAction("nexttrack", null);
+  setMediaSessionAction("seekto", null);
+  if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+    try {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = "none";
+    } catch {
+      // 忽略清理异常。
+    }
+  }
+}
+
 /**
- * 在线模式进入页面：先加载目录，再定位到待播放音轨。
+ * 在线模式进入页面：先加载目录，再定位到待播放或上次收听的音轨。
  *
- * 这里不自动播放（`selectTrack(index, false)`）：进入页面就出声会让用户意外，
- * 播放由用户点击触发。
+ * 进入页面默认不自动出声（`selectTrack(index, false)`），由用户手动点击播放。
  */
 async function initializeOnlinePlayback() {
   applyAudioPreferences();
@@ -468,14 +598,26 @@ async function initializeOnlinePlayback() {
   }
   try {
     await reading.loadDirectory();
-    const targetId = reading.pendingChapterId.value || tracks.value[0]?.id;
+    if (unmounted) return;
+    const saved = readReadingProgress(bookProgressKey.value);
+    const savedId =
+      saved && tracks.value.some((track) => track.id === saved.chapterId)
+        ? saved.chapterId
+        : undefined;
+    const targetId =
+      reading.pendingChapterId.value || savedId || tracks.value[0]?.id;
     const index = tracks.value.findIndex((track) => track.id === targetId);
-    if (index >= 0) await selectTrack(index, false);
+    if (index >= 0) {
+      const restoreSeconds =
+        saved && saved.chapterId === targetId && saved.pageIndex > 0
+          ? saved.pageIndex
+          : 0;
+      await selectTrack(index, false, restoreSeconds);
+    }
   } catch {
     // 目录错误由页面状态和通知承接。
   } finally {
-    // 无论成功与否都要结束骨架态，否则加载失败时页面会一直停在加载中。
-    onlineDirectoryReady.value = true;
+    if (!unmounted) onlineDirectoryReady.value = true;
   }
 }
 
@@ -487,10 +629,24 @@ function initializeLocalPlayback() {
   }
   applyAudioPreferences();
   workspace.navigate("audioPlayer");
+  const targetIndex = initialTrackIndex.value || 0;
+  const saved = readReadingProgress(bookProgressKey.value);
+  const restoreSeconds =
+    saved && saved.chapterId === targetIndex && saved.pageIndex > 0
+      ? saved.pageIndex
+      : 0;
+  void selectTrack(targetIndex, false, restoreSeconds);
+}
+
+/** 页面重新回到前台时立即用墙上时钟校准定时播放。 */
+function handleVisibilityChange() {
+  syncSleepTimer();
 }
 
 onMounted(async () => {
   setupViewportListeners();
+  setupMediaSession();
+  document.addEventListener("visibilitychange", handleVisibilityChange);
   if (online.value) {
     await initializeOnlinePlayback();
     return;
@@ -499,29 +655,36 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  persistAudioProgress(true);
+  unmounted = true;
+  playToken += 1;
+  selectTrackToken += 1;
+  pendingPlay = false;
+  window.clearTimeout(progressSaveTimer);
+  progressSaveTimer = undefined;
+  detachSeekWindowListeners();
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
   teardownViewportListeners();
+  teardownMediaSession();
   clearSleepTimer();
+  if (audio.value) {
+    audio.value.pause();
+    audio.value.removeAttribute("src");
+    audio.value.load();
+  }
 });
-
-function closeMobileDrawers() {
-  mobileDrawer.value = null;
-}
 
 function toggleMobileSettings() {
   timerMenuOpen.value = false;
+  playlistOpen.value = false;
   purchaseSheetOpen.value = false;
-  mobileDrawer.value = mobileSettingsOpen.value ? null : "settings";
-}
-
-function openMobilePlaylist() {
-  timerMenuOpen.value = false;
-  purchaseSheetOpen.value = false;
-  mobileDrawer.value = "playlist";
+  mobileSettingsOpen.value = !mobileSettingsOpen.value;
 }
 
 function toggleDesktopSettings() {
   if (compactViewport.value) return;
   timerMenuOpen.value = false;
+  playlistOpen.value = false;
   purchaseSheetOpen.value = false;
   desktopSettingsOpen.value = !desktopSettingsOpen.value;
   if (desktopSettingsOpen.value) {
@@ -530,28 +693,15 @@ function toggleDesktopSettings() {
   }
 }
 
-function toggleDesktopPlaylist() {
-  if (compactViewport.value) return;
+function togglePlaylistDrawer() {
+  timerMenuOpen.value = false;
   desktopSettingsOpen.value = false;
+  mobileSettingsOpen.value = false;
   purchaseSheetOpen.value = false;
-  desktopPlaylistOpen.value = !desktopPlaylistOpen.value;
+  playlistOpen.value = !playlistOpen.value;
 }
 
-function closePlaylistDrawer() {
-  if (compactViewport.value) closeMobileDrawers();
-  else desktopPlaylistOpen.value = false;
-}
-
-/**
- * 播放器面板不是 `ModalShell`，需要各自入返回栈。
- *
- * 设置面板与定时菜单各自注册一层。章节目录已经是 `DrawerShell`，入栈由
- * `ModalShell` 负责；这里若再按 `mobileDrawer` 注册一次，返回键就要按两次。
- */
-useBackLayer(
-  () => mobileSettingsOpen.value,
-  () => closeMobileDrawers(),
-);
+/** 桌面设置气泡与定时弹窗非 `ModalShell`/`DrawerShell`，需单独注册返回层。 */
 useBackLayer(
   () => desktopSettingsOpen.value,
   () => {
@@ -572,11 +722,10 @@ function setTrackListBody(
 }
 
 async function revealCurrentTrack() {
-  if (!playlistOpen.value && !desktopPlaylistOpen.value) return;
+  if (!playlistOpen.value) return;
   await nextTick();
   const list = trackList.value;
   if (!list) return;
-  // 让当前行落在可视区中部，而不是贴住边缘。
   const centered =
     trackIndex.value * TRACK_ROW_HEIGHT -
     (list.clientHeight - TRACK_ROW_HEIGHT) / 2;
@@ -594,15 +743,11 @@ function formatTimerRemaining(seconds: number) {
     const minutes = Math.floor((seconds % 3600) / 60);
     return minutes ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`;
   }
-  return `${Math.ceil(seconds / 60)} 分钟`;
+  return `${Math.max(1, Math.ceil(seconds / 60))} 分钟`;
 }
 
 function clearSleepTimer() {
-  if (sleepTimerTimeout != null) {
-    window.clearTimeout(sleepTimerTimeout);
-    sleepTimerTimeout = undefined;
-  }
-  if (sleepTimerInterval != null) {
+  if (sleepTimerInterval !== undefined) {
     window.clearInterval(sleepTimerInterval);
     sleepTimerInterval = undefined;
   }
@@ -614,29 +759,43 @@ function stopForSleepTimer() {
   pause();
 }
 
+/** 基于真实墙上时间刷新倒计时，避免后台节流引起睡眠定时漂移。 */
+function syncSleepTimer() {
+  const timer = sleepTimer.value;
+  if (!timer || timer.kind !== "minutes") return;
+  const remainingMs = timer.endsAt - Date.now();
+  if (remainingMs <= 0) {
+    stopForSleepTimer();
+    return;
+  }
+  timer.remaining = Math.ceil(remainingMs / 1000);
+}
+
 function setSleepTimer(option: SleepTimerOption) {
   clearSleepTimer();
   sleepTimerSelection.value = option;
-  sleepTimer.value = {
-    kind: option.kind,
-    total: option.amount,
-    remaining: option.kind === "chapters" ? option.amount : option.amount * 60,
-  };
-  if (option.kind === "minutes") {
-    sleepTimerTimeout = window.setTimeout(
-      stopForSleepTimer,
-      option.amount * 60 * 1000,
-    );
-    sleepTimerInterval = window.setInterval(() => {
-      if (!sleepTimer.value) return;
-      sleepTimer.value.remaining = Math.max(0, sleepTimer.value.remaining - 1);
-    }, 1000);
+  if (option.kind === "chapters") {
+    sleepTimer.value = {
+      kind: "chapters",
+      total: option.amount,
+      remaining: option.amount,
+    };
+    return;
   }
+  const endsAt = Date.now() + option.amount * 60_000;
+  sleepTimer.value = {
+    kind: "minutes",
+    total: option.amount,
+    remaining: option.amount * 60,
+    endsAt,
+  };
+  sleepTimerInterval = window.setInterval(syncSleepTimer, 1000);
 }
 
 function toggleSleepTimerMenu() {
-  mobileDrawer.value = null;
   desktopSettingsOpen.value = false;
+  mobileSettingsOpen.value = false;
+  playlistOpen.value = false;
   purchaseSheetOpen.value = false;
   timerMenuOpen.value = !timerMenuOpen.value;
 }
@@ -654,11 +813,8 @@ function selectSleepTimerOption(option: SleepTimerOption) {
 }
 
 function toggleSleepTimer() {
-  if (sleepTimer.value) {
-    clearSleepTimer();
-  } else {
-    setSleepTimer(sleepTimerSelection.value);
-  }
+  if (sleepTimer.value) clearSleepTimer();
+  else setSleepTimer(sleepTimerSelection.value);
 }
 
 function formatTime(seconds: number) {
@@ -667,29 +823,58 @@ function formatTime(seconds: number) {
   return `${minutes}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 }
 
+/** 判断错误是否为切轨或暂停引发的中断异常（无需向用户弹窗报错）。 */
+function isAbortError(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === "AbortError") return true;
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error as { name?: unknown }).name === "AbortError"
+  );
+}
+
+/** 启动 `<audio>` 播放，通过单调 `playToken` 过滤过期请求与 `AbortError`。 */
 async function play() {
-  if (!audio.value || playbackLoading.value || !currentTrackHref.value) return;
+  const element = audio.value;
+  if (!element || !currentTrackHref.value || onlineLoading.value) return;
+  const token = ++playToken;
   applyAudioPreferences();
   startingPlayback.value = true;
   try {
-    await audio.value.play();
+    await element.play();
+    if (unmounted || token !== playToken) return;
     playing.value = true;
   } catch (error) {
+    if (unmounted || token !== playToken || isAbortError(error)) return;
     playing.value = false;
     reportError(error, "音频播放失败，请检查音频文件或设备音量");
   } finally {
-    startingPlayback.value = false;
+    if (token === playToken) startingPlayback.value = false;
   }
 }
 
 function pause() {
+  playToken += 1;
   pendingPlay = false;
+  startingPlayback.value = false;
   audio.value?.pause();
   playing.value = false;
+  persistAudioProgress(true);
+}
+
+/** 处理 `<audio>` 解码或流媒体加载错误，清理挂起播放状态并提示用户。 */
+function handleAudioError() {
+  if (unmounted || !currentTrackHref.value) return;
+  playToken += 1;
+  pendingPlay = false;
+  playing.value = false;
+  startingPlayback.value = false;
+  showToast("音频加载或播放失败，请稍后重试", "error");
 }
 
 function togglePlayback() {
-  if (playbackLoading.value) return;
+  if (onlineLoading.value) return;
   if (currentTrackLocked.value) {
     openAudioPurchaseSheet();
     return;
@@ -703,16 +888,36 @@ function togglePlayback() {
   else void play();
 }
 
-async function selectTrack(index: number, shouldPlay = playing.value) {
+/**
+ * 切换到指定索引的音轨；使用单调请求令牌避免快速切歌造成竞态暂停或误报错误。
+ *
+ * @param index 目标音轨下标。
+ * @param shouldPlay 切轨后是否自动续播，默认继承当前播放或待播意图。
+ * @param restoreSeconds 若需从历史进度恢复播放，传入目标秒数。
+ */
+async function selectTrack(
+  index: number,
+  shouldPlay = playing.value || pendingPlay || startingPlayback.value,
+  restoreSeconds = 0,
+) {
   if (!tracks.value.length) return;
-  // 音轨尚未载入完成时避免重复发起请求。
-  if (online.value && (reading.audioTrackLoading.value || startingPlayback.value))
-    return;
   const target = Math.min(Math.max(0, index), tracks.value.length - 1);
   const track = tracks.value[target];
+  if (!track) return;
+  const requestToken = ++selectTrackToken;
+  playToken += 1;
+  startingPlayback.value = false;
+
+  if (restoreSeconds > 0) {
+    pendingRestoreTarget = { trackKey: track.key, seconds: restoreSeconds };
+  } else if (pendingRestoreTarget?.trackKey !== track.key) {
+    pendingRestoreTarget = null;
+  }
+
   if (online.value) {
-    if (!track?.id) return;
-    if (playing.value) pause();
+    if (!track.id) return;
+    audio.value?.pause();
+    playing.value = false;
     if (isTrackLocked(track)) {
       trackIndex.value = target;
       currentTime.value = 0;
@@ -720,29 +925,35 @@ async function selectTrack(index: number, shouldPlay = playing.value) {
       seeking.value = false;
       duration.value = 0;
       pendingPlay = false;
-      closePlaylistDrawer();
-      if (shouldPlay) {
-        openAudioPurchaseSheet();
-      } else {
-        purchaseSheetOpen.value = false;
-      }
+      playlistOpen.value = false;
+      if (shouldPlay) openAudioPurchaseSheet();
+      else purchaseSheetOpen.value = false;
       return;
     }
     if (shouldPlay) {
       const payload = await reading.loadOnlineAudioTrack(track.id, true);
-      if (!payload) return;
+      if (unmounted || requestToken !== selectTrackToken) return;
+      if (!payload) {
+        pendingPlay = false;
+        return;
+      }
     }
+  } else {
+    audio.value?.pause();
+    playing.value = false;
   }
+
   trackIndex.value = target;
   currentTime.value = 0;
   timelinePosition.value = 0;
   seeking.value = false;
   duration.value = 0;
   pendingPlay = shouldPlay;
-  await nextTick(() => {
-    applyAudioPreferences();
-    audio.value?.load();
-  });
+  await nextTick();
+  if (unmounted || requestToken !== selectTrackToken) return;
+  applyAudioPreferences();
+  audio.value?.load();
+  persistAudioProgress(true);
 }
 
 function previous() {
@@ -759,6 +970,7 @@ function next() {
 
 function handleEnded() {
   playing.value = false;
+  persistAudioProgress(true);
   const timer = sleepTimer.value;
   if (timer?.kind === "chapters") {
     if (timer.remaining <= 1 || trackIndex.value >= tracks.value.length - 1) {
@@ -775,35 +987,76 @@ function handleEnded() {
   void selectTrack(trackIndex.value + 1, true);
 }
 
+/** 拖拽进度条期间仅更新预览时间，不频繁改写 `audio.currentTime` 触发流式 Range 风暴。 */
 function updateTimeline(event: Event) {
   const value = Number((event.target as HTMLInputElement).value);
   if (!Number.isFinite(value)) return;
   timelinePosition.value = value;
   currentTime.value = value;
-  if (audio.value) audio.value.currentTime = value;
+}
+
+function detachSeekWindowListeners() {
+  window.removeEventListener("pointerup", finishSeeking);
+  window.removeEventListener("pointercancel", finishSeeking);
 }
 
 function startSeeking() {
   seeking.value = true;
   timelinePosition.value = currentTime.value;
+  detachSeekWindowListeners();
+  window.addEventListener("pointerup", finishSeeking, { once: true });
+  window.addEventListener("pointercancel", finishSeeking, { once: true });
+}
+
+/** 将目标播放秒数真正提交到 `<audio>` 并持久化进度。 */
+function commitSeek(target: number) {
+  pendingRestoreTarget = null;
+  const max = duration.value > 0 ? duration.value : target;
+  const clamped = Math.min(max, Math.max(0, target));
+  timelinePosition.value = clamped;
+  currentTime.value = clamped;
+  if (audio.value && Number.isFinite(clamped)) {
+    audio.value.currentTime = clamped;
+  }
+  persistAudioProgress(true);
 }
 
 function finishSeeking() {
+  detachSeekWindowListeners();
   if (!seeking.value) return;
-  if (audio.value) audio.value.currentTime = timelinePosition.value;
-  currentTime.value = timelinePosition.value;
   seeking.value = false;
+  commitSeek(timelinePosition.value);
+}
+
+function handleTimelineChange(event: Event) {
+  const value = Number((event.target as HTMLInputElement).value);
+  if (!Number.isFinite(value)) return;
+  detachSeekWindowListeners();
+  seeking.value = false;
+  commitSeek(value);
 }
 
 function syncPlaybackTime() {
   if (!audio.value || seeking.value) return;
   currentTime.value = audio.value.currentTime;
   timelinePosition.value = audio.value.currentTime;
+  persistAudioProgress();
 }
 
 function handleLoadedMetadata() {
   applyAudioPreferences();
   duration.value = audio.value?.duration || 0;
+  if (
+    pendingRestoreTarget &&
+    pendingRestoreTarget.trackKey === currentTrack.value?.key &&
+    audio.value
+  ) {
+    const maxSeek = duration.value > 1 ? duration.value - 1 : 0;
+    if (maxSeek > 0) {
+      audio.value.currentTime = Math.min(pendingRestoreTarget.seconds, maxSeek);
+    }
+    pendingRestoreTarget = null;
+  }
   syncPlaybackTime();
   if (pendingPlay) {
     pendingPlay = false;
@@ -819,23 +1072,27 @@ function changeVolume(event: Event) {
 function setPlaybackRate(rate: number) {
   playbackRate.value = rate;
 }
+
 watch([volume, playbackRate, autoPlayNext], () => {
   applyAudioPreferences();
   saveAudioPreferences();
 });
+
 watch(
   () => initialTrackIndex.value,
   (index) => {
-    if (online.value) return;
-    if (!tracks.value.length) return;
+    if (online.value || !tracks.value.length) return;
     void selectTrack(index || 0, false);
   },
-  { immediate: true },
 );
+
 watch(
-  [playlistOpen, desktopPlaylistOpen, () => tracks.value.length, trackIndex],
+  [playlistOpen, () => tracks.value.length, trackIndex],
   () => void revealCurrentTrack(),
 );
+
+watch([currentTrack, bookName, author, cover], syncMediaSessionMetadata);
+watch(playing, syncMediaSessionPlaybackState);
 
 watch(
   () => auth.auth.value.appAuthenticated,
@@ -855,23 +1112,28 @@ function goBack() {
 }
 
 async function retryOnlineAudio(shouldPlay = true) {
-  if (!online.value || playbackLoading.value) return;
+  if (!online.value || onlineLoading.value) return;
   try {
     if (!tracks.value.length || reading.directoryError.value) {
       await reading.loadDirectory(true);
     }
-    if (!tracks.value.length) return;
+    if (unmounted || !tracks.value.length) return;
     if (!auth.requireAudioPlaybackAccess()) return;
     const targetId =
       currentTrack.value?.id ||
       reading.pendingChapterId.value ||
       tracks.value[0]?.id;
     const index = tracks.value.findIndex((track) => track.id === targetId);
-    await selectTrack(index >= 0 ? index : 0, shouldPlay);
+    const targetTrack = tracks.value[index >= 0 ? index : 0];
+    const restoreSeconds =
+      pendingRestoreTarget && pendingRestoreTarget.trackKey === targetTrack?.key
+        ? pendingRestoreTarget.seconds
+        : 0;
+    await selectTrack(index >= 0 ? index : 0, shouldPlay, restoreSeconds);
   } catch {
     // 目录错误由 Toast 提示承接。
   } finally {
-    onlineDirectoryReady.value = true;
+    if (!unmounted) onlineDirectoryReady.value = true;
   }
 }
 </script>
@@ -904,12 +1166,14 @@ async function retryOnlineAudio(shouldPlay = true) {
         </div>
         <div class="book-meta">
           <h2>{{ bookName }}</h2>
-          <span>{{ author }}</span>
+          <span v-if="author">{{ author }}</span>
         </div>
         <div class="now-playing">
           <p>{{ currentTrackLocked ? "VIP 章节" : "正在播放" }}</p>
           <h3>{{ currentTrack?.title || "没有可播放的章节" }}</h3>
-          <span>第 {{ trackIndex + 1 }} 章，共 {{ tracks.length }} 章</span>
+          <span v-if="tracks.length"
+            >第 {{ trackIndex + 1 }} 章，共 {{ tracks.length }} 章</span
+          >
         </div>
         <audio
           ref="audio"
@@ -920,6 +1184,7 @@ async function retryOnlineAudio(shouldPlay = true) {
           @play="playing = true"
           @pause="playing = false"
           @ended="handleEnded"
+          @error="handleAudioError"
         />
         <div class="timeline">
           <input
@@ -934,7 +1199,7 @@ async function retryOnlineAudio(shouldPlay = true) {
             @pointerup="finishSeeking"
             @pointercancel="finishSeeking"
             @input="updateTimeline"
-            @change="finishSeeking"
+            @change="handleTimelineChange"
           />
           <div>
             <span>{{ formatTime(currentTime) }}</span
@@ -945,6 +1210,7 @@ async function retryOnlineAudio(shouldPlay = true) {
           <div class="control-cluster control-cluster-start">
             <div class="desktop-timer-action">
               <button
+                type="button"
                 class="icon-button timer-button"
                 :class="{ active: sleepTimer }"
                 :aria-expanded="timerMenuOpen"
@@ -966,10 +1232,12 @@ async function retryOnlineAudio(shouldPlay = true) {
             </div>
             <div class="mobile-settings-action">
               <button
+                type="button"
                 class="icon-button"
                 :class="{ active: mobileSettingsOpen }"
                 :aria-expanded="mobileSettingsOpen"
                 title="播放设置"
+                aria-label="播放设置"
                 @click="toggleMobileSettings"
               >
                 <SlidersHorizontal :size="19" />
@@ -978,12 +1246,15 @@ async function retryOnlineAudio(shouldPlay = true) {
           </div>
           <div class="playback-controls">
             <button
+              type="button"
               title="上一章"
-              :disabled="!tracks.length || playbackLoading"
+              aria-label="上一章"
+              :disabled="!tracks.length || (online && reading.directoryLoading.value)"
               @click="previous"
             >
               <SkipBack :size="21" /></button
             ><button
+              type="button"
               class="play-button"
               :title="
                 playbackLoading
@@ -998,6 +1269,7 @@ async function retryOnlineAudio(shouldPlay = true) {
                           ? '暂停'
                           : '播放'
               "
+              :aria-label="playing ? '暂停' : '播放'"
               :disabled="
                 playbackLoading ||
                 (!online && (!tracks.length || !currentTrackHref))
@@ -1014,8 +1286,10 @@ async function retryOnlineAudio(shouldPlay = true) {
                 fill="currentColor"
               /></button
             ><button
+              type="button"
               title="下一章"
-              :disabled="!tracks.length || playbackLoading"
+              aria-label="下一章"
+              :disabled="!tracks.length || (online && reading.directoryLoading.value)"
               @click="next"
             >
               <SkipForward :size="21" />
@@ -1025,36 +1299,27 @@ async function retryOnlineAudio(shouldPlay = true) {
             <div class="desktop-settings-action">
               <button
                 ref="desktopSettingsButton"
+                type="button"
                 class="icon-button"
                 :class="{ active: desktopSettingsOpen }"
                 :aria-expanded="desktopSettingsOpen"
                 aria-haspopup="dialog"
                 title="播放设置"
+                aria-label="播放设置"
                 @click="toggleDesktopSettings"
               >
                 <SlidersHorizontal :size="19" />
               </button>
             </div>
-            <div class="desktop-playlist-action">
+            <div class="playlist-action">
               <button
+                type="button"
                 class="icon-button"
-                :class="{ active: desktopPlaylistOpen }"
-                :aria-expanded="desktopPlaylistOpen"
-                :aria-label="
-                  desktopPlaylistOpen ? '隐藏章节列表' : '显示章节列表'
-                "
-                :title="desktopPlaylistOpen ? '隐藏章节列表' : '显示章节列表'"
-                @click="toggleDesktopPlaylist"
-              >
-                <ListMusic :size="20" />
-              </button>
-            </div>
-            <div class="mobile-playlist-action">
-              <button
-                class="icon-button"
+                :class="{ active: playlistOpen }"
                 :aria-expanded="playlistOpen"
-                title="章节目录"
-                @click="openMobilePlaylist"
+                :aria-label="playlistOpen ? '隐藏章节目录' : '章节目录'"
+                :title="playlistOpen ? '隐藏章节目录' : '章节目录'"
+                @click="togglePlaylistDrawer"
               >
                 <ListMusic :size="20" />
               </button>
@@ -1063,6 +1328,7 @@ async function retryOnlineAudio(shouldPlay = true) {
         </div>
       </div>
     </section>
+
     <Transition name="drawer-backdrop">
       <div
         v-if="timerMenuOpen"
@@ -1080,76 +1346,85 @@ async function retryOnlineAudio(shouldPlay = true) {
         aria-labelledby="timer-menu-title"
         @click.stop
       >
-      <header>
-        <div>
-          <small>PLAYBACK TIMER</small>
-          <h3 id="timer-menu-title">播放定时</h3>
-        </div>
-        <button title="关闭播放定时" @click="timerMenuOpen = false">
-          <X :size="18" />
-        </button>
-      </header>
-      <div class="timer-toggle-row">
-        <div>
-          <strong>定时播放</strong>
-          <small>{{
-            sleepTimer ? `已开启 · ${sleepTimerLabel}后停止` : "开启后自动停止"
-          }}</small>
-        </div>
-        <button
-          class="timer-switch"
-          :class="{ active: sleepTimer }"
-          role="switch"
-          :aria-checked="Boolean(sleepTimer)"
-          :aria-label="sleepTimer ? '关闭定时播放' : '开启定时播放'"
-          @click="toggleSleepTimer"
-        >
-          <span />
-        </button>
-      </div>
-      <div class="timer-groups">
-        <section class="timer-group">
-          <h4>按集数</h4>
-          <div class="timer-options">
-            <button
-              v-for="option in chapterTimerOptions"
-              :key="option.kind + '-' + option.amount"
-              :class="{ active: isSleepTimerOptionSelected(option) }"
-              :aria-pressed="isSleepTimerOptionSelected(option)"
-              @click="selectSleepTimerOption(option)"
-            >
-              <span>{{ option.label }}</span>
-              <Check v-if="isSleepTimerOptionSelected(option)" :size="17" />
-            </button>
+        <header>
+          <div>
+            <small>PLAYBACK TIMER</small>
+            <h3 id="timer-menu-title">播放定时</h3>
           </div>
-        </section>
-        <section class="timer-group">
-          <h4>按时间</h4>
-          <div class="timer-options">
-            <button
-              v-for="option in durationTimerOptions"
-              :key="option.kind + '-' + option.amount"
-              :class="{ active: isSleepTimerOptionSelected(option) }"
-              :aria-pressed="isSleepTimerOptionSelected(option)"
-              @click="selectSleepTimerOption(option)"
-            >
-              <span>{{ option.label }}</span>
-              <Check v-if="isSleepTimerOptionSelected(option)" :size="17" />
-            </button>
+          <button
+            type="button"
+            title="关闭播放定时"
+            aria-label="关闭播放定时"
+            @click="timerMenuOpen = false"
+          >
+            <X :size="18" />
+          </button>
+        </header>
+        <div class="timer-toggle-row">
+          <div>
+            <strong>定时播放</strong>
+            <small>{{
+              sleepTimer ? `已开启 · ${sleepTimerLabel}后停止` : "开启后自动停止"
+            }}</small>
           </div>
-        </section>
-      </div>
-      <p v-if="sleepTimer" class="timer-status">
-        将在<span v-if="sleepTimer.kind === 'chapters'"
-          >播放完 {{ sleepTimer.remaining }} 章后</span
-        ><span v-else>{{ formatTimerRemaining(sleepTimer.remaining) }}</span
-        >停止
-      </p>
-      <p v-else class="timer-status">
-        当前选择：{{ sleepTimerSelection.label }}
-      </p>
+          <button
+            type="button"
+            class="timer-switch"
+            :class="{ active: sleepTimer }"
+            role="switch"
+            :aria-checked="Boolean(sleepTimer)"
+            :aria-label="sleepTimer ? '关闭定时播放' : '开启定时播放'"
+            @click="toggleSleepTimer"
+          >
+            <span />
+          </button>
+        </div>
+        <div class="timer-groups">
+          <section class="timer-group">
+            <h4>按集数</h4>
+            <div class="timer-options">
+              <button
+                v-for="option in chapterTimerOptions"
+                :key="option.kind + '-' + option.amount"
+                type="button"
+                :class="{ active: isSleepTimerOptionSelected(option) }"
+                :aria-pressed="isSleepTimerOptionSelected(option)"
+                @click="selectSleepTimerOption(option)"
+              >
+                <span>{{ option.label }}</span>
+                <Check v-if="isSleepTimerOptionSelected(option)" :size="17" />
+              </button>
+            </div>
+          </section>
+          <section class="timer-group">
+            <h4>按时间</h4>
+            <div class="timer-options">
+              <button
+                v-for="option in durationTimerOptions"
+                :key="option.kind + '-' + option.amount"
+                type="button"
+                :class="{ active: isSleepTimerOptionSelected(option) }"
+                :aria-pressed="isSleepTimerOptionSelected(option)"
+                @click="selectSleepTimerOption(option)"
+              >
+                <span>{{ option.label }}</span>
+                <Check v-if="isSleepTimerOptionSelected(option)" :size="17" />
+              </button>
+            </div>
+          </section>
+        </div>
+        <p v-if="sleepTimer" class="timer-status">
+          将在<span v-if="sleepTimer.kind === 'chapters'"
+            >播放完 {{ sleepTimer.remaining }} 章后</span
+          ><span v-else>{{ formatTimerRemaining(sleepTimer.remaining) }}</span
+          >停止
+        </p>
+        <p v-else class="timer-status">
+          当前选择：{{ sleepTimerSelection.label }}
+        </p>
       </section>
     </Transition>
+
     <Transition name="settings-popover">
       <section
         v-if="desktopSettingsOpen && !compactViewport"
@@ -1161,70 +1436,74 @@ async function retryOnlineAudio(shouldPlay = true) {
         aria-labelledby="desktop-player-settings-title"
         @click.stop
       >
-      <header>
-        <div>
-          <small>PLAYER SETTINGS</small>
-          <h3 id="desktop-player-settings-title">播放设置</h3>
-        </div>
-        <button title="关闭播放设置" @click="desktopSettingsOpen = false">
-          <X :size="18" />
-        </button>
-      </header>
-      <label class="volume-setting">
-        <Volume2 :size="18" />
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.05"
-          :value="volume"
-          aria-label="音量"
-          @input="changeVolume"
-        />
-        <span>{{ Math.round(volume * 100) }}%</span>
-      </label>
-      <div class="playback-setting-row">
-        <div>
-          <strong>自动连播</strong>
-          <small>播放完当前章节后继续下一章</small>
-        </div>
-        <button
-          class="settings-switch"
-          :class="{ active: autoPlayNext }"
-          role="switch"
-          :aria-checked="autoPlayNext"
-          :aria-label="autoPlayNext ? '关闭自动连播' : '开启自动连播'"
-          @click="toggleAutoPlay"
-        >
-          <span />
-        </button>
-      </div>
-      <div class="desktop-rate-setting">
-        <span>播放速度</span>
-        <div class="rate-options" aria-label="播放速度">
+        <header>
+          <div>
+            <small>PLAYER SETTINGS</small>
+            <h3 id="desktop-player-settings-title">播放设置</h3>
+          </div>
           <button
-            v-for="rate in playbackRates"
-            :key="rate"
-            :class="{ active: playbackRate === rate }"
-            @click="setPlaybackRate(rate)"
+            type="button"
+            title="关闭播放设置"
+            aria-label="关闭播放设置"
+            @click="desktopSettingsOpen = false"
           >
-            {{ rate }}x
+            <X :size="18" />
+          </button>
+        </header>
+        <label class="volume-setting">
+          <Volume2 :size="18" />
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            :value="volume"
+            aria-label="音量"
+            @input="changeVolume"
+          />
+          <span>{{ Math.round(volume * 100) }}%</span>
+        </label>
+        <div class="playback-setting-row">
+          <div>
+            <strong>自动连播</strong>
+            <small>播放完当前章节后继续下一章</small>
+          </div>
+          <button
+            type="button"
+            class="settings-switch"
+            :class="{ active: autoPlayNext }"
+            role="switch"
+            :aria-checked="autoPlayNext"
+            :aria-label="autoPlayNext ? '关闭自动连播' : '开启自动连播'"
+            @click="toggleAutoPlay"
+          >
+            <span />
           </button>
         </div>
-      </div>
+        <div class="desktop-rate-setting">
+          <span>播放速度</span>
+          <div class="rate-options" aria-label="播放速度">
+            <button
+              v-for="rate in playbackRates"
+              :key="rate"
+              type="button"
+              :class="{ active: playbackRate === rate }"
+              @click="setPlaybackRate(rate)"
+            >
+              {{ rate }}x
+            </button>
+          </div>
+        </div>
       </section>
     </Transition>
-    <AudioPlayerDrawer
+
+    <DrawerShell
       :open="mobileSettingsOpen"
-      @close="closeMobileDrawers"
+      align="bottom"
+      title="播放设置"
+      @close="mobileSettingsOpen = false"
     >
-      <section class="player-drawer mobile-player-settings">
-        <div class="drawer-heading">
-          <strong>播放设置</strong>
-          <button title="关闭播放设置" @click="closeMobileDrawers">
-            <X :size="19" />
-          </button>
-        </div>
+      <div class="mobile-player-settings">
         <label class="volume-setting">
           <Volume2 :size="18" />
           <input
@@ -1242,6 +1521,7 @@ async function retryOnlineAudio(shouldPlay = true) {
           <button
             v-for="rate in playbackRates"
             :key="rate"
+            type="button"
             :class="{ active: playbackRate === rate }"
             @click="setPlaybackRate(rate)"
           >
@@ -1254,6 +1534,7 @@ async function retryOnlineAudio(shouldPlay = true) {
             <small>播放完当前章节后继续下一章</small>
           </div>
           <button
+            type="button"
             class="settings-switch"
             :class="{ active: autoPlayNext }"
             role="switch"
@@ -1264,7 +1545,11 @@ async function retryOnlineAudio(shouldPlay = true) {
             <span />
           </button>
         </div>
-        <button class="mobile-timer-entry" @click="toggleSleepTimerMenu">
+        <button
+          type="button"
+          class="mobile-timer-entry"
+          @click="toggleSleepTimerMenu"
+        >
           <span>
             <strong>播放定时</strong>
             <small>{{
@@ -1274,15 +1559,16 @@ async function retryOnlineAudio(shouldPlay = true) {
           <TimerOff v-if="sleepTimer" :size="18" /><Timer v-else :size="18" />
           <ChevronRight :size="17" />
         </button>
-      </section>
-    </AudioPlayerDrawer>
+      </div>
+    </DrawerShell>
+
     <DrawerShell
-      :open="playlistOpen || desktopPlaylistOpen"
+      :open="playlistOpen"
       align="end"
       title="章节目录"
       :subtitle="bookName"
       :body-ref="setTrackListBody"
-      @close="closePlaylistDrawer"
+      @close="playlistOpen = false"
       @scroll="handleTrackListScroll"
     >
       <template #actions>
@@ -1297,9 +1583,10 @@ async function retryOnlineAudio(shouldPlay = true) {
       <button
         v-for="row in trackWindow.rows"
         :key="row.key"
+        type="button"
         class="track-row"
         :class="{ active: row.index === trackIndex }"
-        :disabled="playbackLoading"
+        :disabled="online && reading.directoryLoading.value"
         @click="selectTrack(row.index, true)"
       >
         <span class="track-index">{{
@@ -1404,7 +1691,7 @@ async function retryOnlineAudio(shouldPlay = true) {
       :profile="auth.accountProfile.value"
       :profile-loading="auth.accountProfileLoading.value"
       :purchasing="purchasingTrack"
-      @close="purchaseRequest = null"
+      @close="clearPurchaseRequest"
       @confirm="confirmAudioPurchase"
     />
   </section>
@@ -1422,21 +1709,27 @@ async function retryOnlineAudio(shouldPlay = true) {
   padding: 5px 8px 10px;
   overflow: hidden;
   isolation: isolate;
-  background: #5f4a46;
+  background: var(--gray-3);
 }
 .audio-backdrop {
   position: absolute;
   z-index: 0;
   inset: -32px;
   overflow: hidden;
-  background: linear-gradient(145deg, #8e6258, #413944);
+  background: linear-gradient(145deg, var(--gray-5), var(--gray-3));
+}
+.audio-backdrop::after {
+  position: absolute;
+  inset: 0;
+  background: rgba(var(--glass-tint), 0.44);
+  content: "";
 }
 .audio-backdrop img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   filter: blur(24px);
-  opacity: 0.88;
+  opacity: 0.85;
   transform: scale(1.08);
 }
 .player-back {
@@ -1746,10 +2039,12 @@ async function retryOnlineAudio(shouldPlay = true) {
 }
 .desktop-timer-action,
 .desktop-settings-action,
-.desktop-playlist-action,
-.mobile-settings-action,
-.mobile-playlist-action {
+.mobile-settings-action {
   display: none;
+}
+.playlist-action {
+  display: grid;
+  align-items: center;
 }
 .timer-menu-backdrop {
   position: fixed;
@@ -2109,13 +2404,11 @@ async function retryOnlineAudio(shouldPlay = true) {
   }
   .mobile-player-settings,
   .mobile-settings-action,
-  .mobile-playlist-action,
   .drawer-close {
     display: none;
   }
   .desktop-timer-action,
-  .desktop-settings-action,
-  .desktop-playlist-action {
+  .desktop-settings-action {
     display: grid;
     align-items: center;
   }
@@ -2264,8 +2557,7 @@ async function retryOnlineAudio(shouldPlay = true) {
     width: 36px;
     height: 36px;
   }
-  .mobile-settings-action,
-  .mobile-playlist-action {
+  .mobile-settings-action {
     display: grid;
     align-items: center;
   }
@@ -2274,7 +2566,7 @@ async function retryOnlineAudio(shouldPlay = true) {
     grid-row: 1;
     justify-self: start;
   }
-  .mobile-playlist-action {
+  .playlist-action {
     grid-column: 3;
     grid-row: 1;
     justify-self: end;

@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+/**
+ * 本地作品详情页：加载路由指定书目的本地清单与在线增强信息，并协调离线/在线阅读与导出。
+ */
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { readReadingProgress, readingProgressKey } from "../utils/cache";
 import BookDetailView from "../components/BookDetailView.vue";
@@ -22,8 +25,31 @@ const workspace = useWorkspace();
 const route = useRoute();
 const router = useRouter();
 
-const book = computed(() => library.localBook.value);
-const detailWork = computed(() => remote.remoteBook.value);
+const routeBookName = computed(() =>
+  typeof route.params.name === "string" ? route.params.name : "",
+);
+/** 当前已完成加载且与路由匹配的书名，防止切书瞬间闪现上一本书的远端详情。 */
+const readyBookName = ref("");
+let loadToken = 0;
+let unmounted = false;
+
+const book = computed(() =>
+  library.localBook.value?.name === routeBookName.value
+    ? library.localBook.value
+    : undefined,
+);
+const detailWork = computed(() => {
+  if (
+    !routeBookName.value ||
+    readyBookName.value !== routeBookName.value ||
+    !book.value ||
+    !remote.isSessionActive() ||
+    remote.sessionView.value !== "libraryDetail"
+  ) {
+    return undefined;
+  }
+  return remote.remoteBook.value;
+});
 const exporting = library.exportingFormat;
 const exportModalOpen = ref(false);
 const mediaTypes: MediaType[] = ["novel", "audio", "comic"];
@@ -42,6 +68,20 @@ const textChapterIds = computed(
 const comicChapterIds = computed(
   () => new Set((book.value?.comicChapters ?? []).map((chapter) => chapter.id)),
 );
+/** 预计算本地音轨标题到下标的映射，避免目录渲染时线性扫描。 */
+const localAudioIndexMap = computed(() => {
+  const exact = new Map<string, number>();
+  const suffix = new Map<string, number>();
+  const tracks = book.value?.audioTracks ?? [];
+  tracks.forEach((track, index) => {
+    if (!exact.has(track.title)) exact.set(track.title, index);
+    const separator = track.title.lastIndexOf(" - ");
+    const shortTitle =
+      separator >= 0 ? track.title.slice(separator + 3) : track.title;
+    if (!suffix.has(shortTitle)) suffix.set(shortTitle, index);
+  });
+  return { exact, suffix };
+});
 const mediaCounts = computed<Record<MediaType, number>>(() => ({
   novel: textChapterIds.value.size,
   audio: book.value?.audioTracks.length ?? 0,
@@ -116,7 +156,7 @@ const primaryLabel = computed(() => {
 const primaryDisabled = computed(
   () =>
     currentLocalCount.value === 0 &&
-    !remote.remoteMedia.value[selectedMedia.value],
+    !remote.remoteMedia.value[selectedMedia.value]?.novelId,
 );
 
 function preferredMediaType(local: NonNullable<typeof book.value>): MediaType {
@@ -136,9 +176,8 @@ function localSeedMedia(local: NonNullable<typeof book.value>) {
   return seed;
 }
 
-async function openLocalSession() {
-  const local = book.value;
-  if (!local) return;
+/** 建立与当前本地书籍对应的详情会话，复用在线元数据、目录与评论能力。 */
+async function openLocalSession(local: NonNullable<typeof book.value>) {
   const preferred = preferredMediaType(local);
   const seed = localSeedMedia(local);
   const base =
@@ -156,21 +195,16 @@ async function openLocalSession() {
   await remote.openLocalBookDetail(local.name, base, seed);
 }
 
-/** 在完整目录里找到与本地音轨对应的下标。 */
+/** 通过预计算索引表 O(1) 查找目录章节对应的本地音轨下标。 */
 function localAudioIndex(chapter: BookDetailChapter) {
-  const tracks = book.value?.audioTracks ?? [];
-  if (!tracks.length) return undefined;
   const fullTitle = chapter.volume
     ? `${chapter.volume} - ${chapter.title}`
     : chapter.title;
-  let index = tracks.findIndex((track) => track.title === fullTitle);
-  if (index < 0)
-    index = tracks.findIndex(
-      (track) =>
-        track.title === chapter.title ||
-        track.title.endsWith(` - ${chapter.title}`),
-    );
-  return index >= 0 ? index : undefined;
+  return (
+    localAudioIndexMap.value.exact.get(fullTitle) ??
+    localAudioIndexMap.value.exact.get(chapter.title) ??
+    localAudioIndexMap.value.suffix.get(chapter.title)
+  );
 }
 
 function isLocalChapterDownloaded(
@@ -182,37 +216,67 @@ function isLocalChapterDownloaded(
   return localAudioIndex(chapter) !== undefined;
 }
 
+/** 读取本地文字章节并在加载成功后进入阅读页。 */
 async function readChapter(chapterId: number) {
-  await library.openLocalChapter(chapterId);
-  if (library.localChapter.value) await workspace.navigate("reader");
+  const chapter = await library.openLocalChapter(chapterId);
+  if (chapter && !unmounted) await workspace.navigate("reader");
 }
 
+/** 定位本地音轨并在有可播放曲目时进入音频播放页。 */
 async function playAudio(trackIndex: number) {
   library.openLocalAudioPlayer(trackIndex);
-  if (book.value?.audioTracks.length) await workspace.navigate("audioPlayer");
+  if (book.value?.audioTracks.length && !unmounted) {
+    await workspace.navigate("audioPlayer");
+  }
 }
 
+/** 读取本地漫画章节并在加载成功后进入漫画阅读页。 */
 async function readComicChapter(chapterId: number) {
-  await library.openLocalComicChapter(chapterId);
-  if (library.localComicChapter.value) await workspace.navigate("comicReader");
+  const chapter = await library.openLocalComicChapter(chapterId);
+  if (chapter && !unmounted) await workspace.navigate("comicReader");
 }
 
 function openDownload() {
   const work = detailWork.value;
-  if (work) void picker.openChapterPicker(work, selectedMedia.value);
+  if (work?.novelId) void picker.openChapterPicker(work, selectedMedia.value);
 }
 
+/** 触发主按钮：优先续读本地已下载章节，若无本地章节则打开章节下载器。 */
 function startReading() {
   const media = selectedMedia.value;
   if (media === "comic") {
+    const savedComic = book.value
+      ? readReadingProgress(
+          readingProgressKey("local", `comic:${book.value.name}`),
+        )
+      : undefined;
+    if (savedComic && comicChapterIds.value.has(savedComic.chapterId)) {
+      void readComicChapter(savedComic.chapterId);
+      return;
+    }
     const firstChapter = book.value?.comicChapters[0];
     if (firstChapter) void readComicChapter(firstChapter.id);
     else openDownload();
     return;
   }
   if (media === "audio") {
-    if (mediaCounts.value.audio > 0) void playAudio(0);
-    else openDownload();
+    const trackCount = book.value?.audioTracks.length ?? 0;
+    if (trackCount > 0) {
+      const savedAudio = book.value
+        ? readReadingProgress(
+            readingProgressKey("local", `audio:${book.value.name}`),
+          )
+        : undefined;
+      const targetIndex =
+        savedAudio &&
+        savedAudio.chapterId >= 0 &&
+        savedAudio.chapterId < trackCount
+          ? savedAudio.chapterId
+          : 0;
+      void playAudio(targetIndex);
+    } else {
+      openDownload();
+    }
     return;
   }
   const saved = book.value
@@ -222,7 +286,9 @@ function startReading() {
     void readChapter(saved.chapterId);
     return;
   }
-  const firstChapter = book.value?.chapterVolumes[0]?.chapters[0];
+  const firstChapter = book.value?.chapterVolumes.find(
+    (volume) => volume.chapters.length > 0,
+  )?.chapters[0];
   if (firstChapter) void readChapter(firstChapter.id);
   else openDownload();
 }
@@ -260,31 +326,42 @@ function exportCurrentMedia() {
 
 function exportFormat(format: ExportFormat) {
   exportModalOpen.value = false;
-  library.exportBook(format);
+  void library.exportBook(format);
 }
 
+/** 按单调请求令牌加载路由对应的本地书籍与详情会话，淘汰过期切书响应。 */
 async function loadRouteBook() {
-  const name = route.params.name;
-  if (typeof name !== "string" || !name) {
+  const token = ++loadToken;
+  const name = routeBookName.value;
+  exportModalOpen.value = false;
+  if (!name) {
+    readyBookName.value = "";
     await router.replace("/library");
     return;
   }
-  if (library.localBook.value?.name !== name) {
-    const loadedBook = await library.loadLocalBook(name);
-    if (!loadedBook) {
+  if (readyBookName.value !== name) {
+    readyBookName.value = "";
+  }
+  let local =
+    library.localBook.value?.name === name ? library.localBook.value : undefined;
+  if (!local) {
+    local = await library.loadLocalBook(name);
+    if (unmounted || token !== loadToken) return;
+    if (!local) {
       await router.replace("/library");
       return;
     }
   }
-  exportModalOpen.value = false;
-  await openLocalSession();
+  await openLocalSession(local);
+  if (unmounted || token !== loadToken) return;
+  readyBookName.value = name;
 }
 
-onMounted(() => void loadRouteBook());
-watch(
-  () => route.params.name,
-  () => void loadRouteBook(),
-);
+watch(routeBookName, () => void loadRouteBook(), { immediate: true });
+onBeforeUnmount(() => {
+  unmounted = true;
+  loadToken += 1;
+});
 </script>
 
 <template>

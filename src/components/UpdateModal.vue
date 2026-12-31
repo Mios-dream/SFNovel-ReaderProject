@@ -1,4 +1,9 @@
 <script setup lang="ts">
+/**
+ * 应用更新弹窗：展示检查中、发现新版本与错误重试状态。
+ *
+ * 缓存最后一次非 `idle` 状态，避免关闭退场动画期间内容跳回默认「应用更新」。
+ */
 import {
   CircleAlert,
   Download,
@@ -6,7 +11,7 @@ import {
   LoaderCircle,
   RotateCw,
 } from "@lucide/vue";
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import type { UpdateInfo, UpdateStatus } from "../desk";
 import DialogShell from "./DialogShell.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -24,8 +29,39 @@ const emit = defineEmits<{
   openReleases: [];
 }>();
 
+const cachedStatus = ref<UpdateStatus>(props.status);
+const cachedInfo = ref<UpdateInfo | undefined>(props.info);
+const cachedError = ref(props.error);
+
+watch(
+  () => [props.open, props.status, props.info, props.error] as const,
+  ([open, status, info, error]) => {
+    if (!open && status === "idle") return;
+    if (status !== "idle") {
+      cachedStatus.value = status;
+      cachedInfo.value = info;
+      cachedError.value = error;
+    } else if (open) {
+      cachedStatus.value = status;
+      cachedInfo.value = info;
+      cachedError.value = error;
+    }
+  },
+  { immediate: true },
+);
+
+const displayStatus = computed(() =>
+  props.status === "idle" && !props.open ? cachedStatus.value : props.status,
+);
+const displayInfo = computed(() =>
+  props.status === "idle" && !props.open ? cachedInfo.value : props.info,
+);
+const displayError = computed(() =>
+  props.status === "idle" && !props.open ? cachedError.value : props.error,
+);
+
 const title = computed(() => {
-  switch (props.status) {
+  switch (displayStatus.value) {
     case "checking":
       return "正在检查更新";
     case "available":
@@ -38,8 +74,8 @@ const title = computed(() => {
 });
 
 const description = computed(() => {
-  if (props.status === "checking") return "正在从 GitHub 获取最新版本";
-  if (props.status === "error") return props.error;
+  if (displayStatus.value === "checking") return "正在从 GitHub 获取最新版本";
+  if (displayStatus.value === "error") return displayError.value;
   return undefined;
 });
 
@@ -53,34 +89,43 @@ const versionLabel = computed(() =>
     :open="open"
     :title="title"
     :description="description"
-    :tone="status === 'error' ? 'danger' : 'default'"
+    :tone="displayStatus === 'error' ? 'danger' : 'default'"
     align="sheet"
     @close="emit('close')"
   >
     <template #icon>
-      <CircleAlert v-if="status === 'error'" :size="20" />
-      <LoaderCircle v-else-if="status === 'checking'" class="spin" :size="20" />
+      <CircleAlert v-if="displayStatus === 'error'" :size="20" />
+      <LoaderCircle
+        v-else-if="displayStatus === 'checking'"
+        class="spin"
+        :size="20"
+      />
       <Download v-else :size="20" />
     </template>
 
-    <template v-if="info && status === 'available'" #header>
+    <template v-if="displayInfo && displayStatus === 'available'" #header>
       <p class="version-chip">
-        {{ versionLabel }}<span aria-hidden="true">→</span>v{{ info.version }}
+        {{ versionLabel }}<span aria-hidden="true">→</span>v{{
+          displayInfo.version
+        }}
       </p>
     </template>
 
-    <div v-if="status === 'available' && info?.notes" class="release-notes">
-      {{ info.notes }}
+    <div
+      v-if="displayStatus === 'available' && displayInfo?.notes"
+      class="release-notes"
+    >
+      {{ displayInfo.notes }}
     </div>
 
-    <template v-if="status === 'available'" #actions>
+    <template v-if="displayStatus === 'available'" #actions>
       <UiButton variant="ghost" @click="emit('close')">稍后</UiButton>
       <UiButton variant="primary" @click="emit('openReleases')">
         <ExternalLink :size="16" />前往下载
       </UiButton>
     </template>
 
-    <template v-else-if="status === 'error'" #actions>
+    <template v-else-if="displayStatus === 'error'" #actions>
       <UiButton variant="secondary" @click="emit('retry')">
         <RotateCw :size="16" />重试
       </UiButton>

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/**
+ * 每日签到弹窗：展示本周签到进度、自动签到开关与连签奖励领取。
+ */
 import {
   CalendarCheck2,
   Check,
@@ -142,6 +145,7 @@ watch(
               >
             </div>
             <button
+              type="button"
               class="sign-button"
               :class="{ done: todaySigned }"
               :disabled="todaySigned || signing || loading"
@@ -240,8 +244,9 @@ watch(
                 </div>
                 <button
                   v-if="canClaim(reward)"
+                  type="button"
                   class="claim-button"
-                  :disabled="claimingConfigId !== undefined"
+                  :disabled="loading || claimingConfigId !== undefined"
                   @click="claimReward(reward)"
                 >
                   <LoaderCircle

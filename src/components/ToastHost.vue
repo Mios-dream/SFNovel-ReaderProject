@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/**
+ * 全局轻提示宿主：按队列展示状态/告警通知，移动端保留充足关闭点击热区。
+ */
 import {
   CheckCircle2,
   CircleAlert,
@@ -213,13 +216,13 @@ const icons = {
   }
 
   .toast-dismiss {
-    width: 22px;
-    height: 22px;
+    width: 32px;
+    height: 32px;
   }
 
   .toast-dismiss :deep(svg) {
-    width: 13px;
-    height: 13px;
+    width: 14px;
+    height: 14px;
   }
 
   .toast-enter-from {

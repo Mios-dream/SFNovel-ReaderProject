@@ -1,5 +1,5 @@
 <template>
-  <ModalShell :open="open" align="page" @close="emit('close')">
+  <ModalShell :open="open" align="page" @close="handleClose">
     <section
       class="modal glass chapter-modal"
       role="dialog"
@@ -14,19 +14,16 @@
             iconOnly
             variant="surface"
             title="返回"
-            :disabled="purchasing"
-            @click="emit('close')"
+            :disabled="busy"
+            @click="handleClose"
           />
-          <span
-            class="mobile-book-thumb"
-            :class="{ 'has-cover': Boolean(novel?.novelCover) }"
-            aria-hidden="true"
-          >
+          <span class="mobile-book-thumb" aria-hidden="true">
             <img
-              v-if="novel?.novelCover"
-              :src="novel.novelCover"
+              v-if="hasCover"
+              :src="novel?.novelCover"
               alt=""
               loading="lazy"
+              @error="coverFailed = true"
             />
             <Headphones v-else-if="mode === 'audio'" :size="15" />
             <Image v-else-if="mode === 'comic'" :size="15" />
@@ -58,6 +55,7 @@
               type="button"
               class="mobile-mode-tab"
               :class="{ active: mode === item.mode }"
+              :disabled="busy"
               @click="emit('switch-mode', item.mode)"
             >
               {{ item.label }}
@@ -67,7 +65,7 @@
             v-else-if="!loading && selectedCount > 0"
             type="button"
             class="mobile-clear-btn"
-            :disabled="purchasing"
+            :disabled="busy"
             @click="emit('clearSelection')"
           >
             清空
@@ -77,12 +75,8 @@
 
       <header
         class="chapter-hero"
-        :class="{ 'has-cover': Boolean(novel?.novelCover) }"
-        :style="
-          novel?.novelCover
-            ? { backgroundImage: `url(${novel.novelCover})` }
-            : undefined
-        "
+        :class="{ 'has-cover': hasCover }"
+        :style="heroBackgroundStyle"
       >
         <div class="chapter-hero-content">
           <span class="modal-icon"
@@ -124,6 +118,7 @@
                 type="button"
                 class="download-tab"
                 :class="{ active: mode === item.mode }"
+                :disabled="busy"
                 @click="emit('switch-mode', item.mode)"
               >
                 <BookOpen v-if="item.mode === 'novel'" :size="14" />
@@ -149,7 +144,7 @@
               class="segment-btn"
               :class="{ active: onlyUnlockedSelected }"
               :aria-pressed="onlyUnlockedSelected"
-              :disabled="!unlockedIds.length"
+              :disabled="busy || !unlockedIds.length"
               @click="emit('toggleUnlocked')"
             >
               <Check
@@ -167,7 +162,7 @@
               class="segment-btn"
               :class="{ active: allSelected }"
               :aria-pressed="allSelected"
-              :disabled="!selectableIds.length"
+              :disabled="busy || !selectableIds.length"
               @click="emit('toggleAll')"
             >
               <Check
@@ -186,7 +181,7 @@
             type="button"
             class="select-single-btn"
             :class="{ active: allSelected }"
-            :disabled="!selectableIds.length"
+            :disabled="busy || !selectableIds.length"
             @click="emit('toggleAll')"
           >
             <span class="select-single-label">
@@ -233,7 +228,7 @@
                 type="button"
                 class="volume-select-all"
                 :class="{ active: row.allSelected }"
-                :disabled="!row.ids.length"
+                :disabled="busy || !row.ids.length"
                 @click="togglePickerVolume(row)"
               >
                 <span>{{ row.allSelected ? "取消本卷" : "全选本卷" }}</span>
@@ -255,7 +250,7 @@
               <input
                 class="sr-checkbox"
                 :checked="selectedIdSet.has(row.id)"
-                :disabled="!row.canSelect"
+                :disabled="busy || !row.canSelect"
                 type="checkbox"
                 :value="row.id"
                 @change="
@@ -356,9 +351,10 @@
             class="full"
             variant="primary"
             block
-            :disabled="!selectedCount || purchasing || insufficientBalance"
+            :disabled="!selectedCount || busy || insufficientBalance"
             @click="emit('confirm')"
           >
+            <LoaderCircle v-if="busy" class="spin" :size="15" />
             {{ confirmButtonLabel }}
           </UiButton>
         </footer>
@@ -409,9 +405,10 @@
           <UiButton
             class="floating-cta"
             variant="primary"
-            :disabled="!selectedCount || purchasing || insufficientBalance"
+            :disabled="!selectedCount || busy || insufficientBalance"
             @click="emit('confirm')"
           >
+            <LoaderCircle v-if="busy" class="spin" :size="15" />
             {{ mobileConfirmButtonLabel }}
           </UiButton>
         </footer>
@@ -421,7 +418,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, watch } from "vue";
+/**
+ * 章节选择弹窗：展示文字/有声/漫画目录的虚拟列表，支持快捷选择、未购章节计价与下载提交。
+ */
+import { computed, nextTick, ref, watch } from "vue";
 import {
   BookOpen,
   Check,
@@ -462,6 +462,8 @@ const props = withDefaults(
     selectedOriginalFireMoney?: number;
     selectedSavedFireMoney?: number;
     purchasing?: boolean;
+    /** 正在提交免费/已解锁章节下载任务，用于防止重复点击。 */
+    submitting?: boolean;
     formatDate: (value: string) => string;
   }>(),
   {
@@ -472,6 +474,7 @@ const props = withDefaults(
     selectedOriginalFireMoney: 0,
     selectedSavedFireMoney: 0,
     purchasing: false,
+    submitting: false,
   },
 );
 const emit = defineEmits<{
@@ -483,6 +486,29 @@ const emit = defineEmits<{
   confirm: [];
   "switch-mode": [mode: MediaType];
 }>();
+
+const busy = computed(() => props.purchasing || props.submitting);
+const coverFailed = ref(false);
+const hasCover = computed(
+  () => Boolean(props.novel?.novelCover) && !coverFailed.value,
+);
+const heroBackgroundStyle = computed(() =>
+  hasCover.value && props.novel?.novelCover
+    ? { backgroundImage: `url(${JSON.stringify(props.novel.novelCover)})` }
+    : undefined,
+);
+
+watch(
+  () => props.novel?.novelCover,
+  () => {
+    coverFailed.value = false;
+  },
+);
+
+/** 购买或提交下载期间阻止关闭弹窗。 */
+function handleClose() {
+  if (!busy.value) emit("close");
+}
 
 const formatter = new Intl.NumberFormat("zh-CN");
 function formatValue(value: number | null | undefined) {
@@ -558,7 +584,7 @@ const allChapters = computed<SelectableChapter[]>(() =>
 const audioVolumes = computed<AudioVolume[]>(() => {
   const grouped = new Map<string, AudioVolume>();
   for (const chapter of props.audioChapters) {
-    const title = chapter.volume.trim() || "未分卷";
+    const title = chapter.volume?.trim() || "未分卷";
     const volume = grouped.get(title);
     if (volume) volume.chapters.push(chapter);
     else grouped.set(title, { title, chapters: [chapter] });
@@ -631,6 +657,8 @@ const insufficientBalance = computed(
 );
 
 const confirmButtonLabel = computed(() => {
+  if (props.purchasing) return "购买中";
+  if (props.submitting) return "提交中";
   if (props.selectedLockedCount > 0) {
     if (!props.appAuthenticated) return "连接 App 登录并购买";
     if (insufficientBalance.value) return "余额不足";
@@ -646,10 +674,11 @@ const confirmButtonLabel = computed(() => {
 });
 
 const mobileConfirmButtonLabel = computed(() => {
+  if (props.purchasing) return "购买中";
+  if (props.submitting) return "提交中";
   if (props.selectedLockedCount > 0) {
     if (!props.appAuthenticated) return "登录购买";
     if (insufficientBalance.value) return "余额不足";
-    if (props.purchasing) return "购买中";
     return "购买并下载";
   }
   return "开始下载";
@@ -678,6 +707,7 @@ function pickerVolumeRow(
   };
 }
 
+/** 构造单条虚拟章节行，与 `isChapterUnlocked` 保持同一套权限判断。 */
 function pickerChapterRow(
   key: string,
   id: number,
@@ -686,10 +716,7 @@ function pickerChapterRow(
   isFirstInCard: boolean,
   isLastInCard: boolean,
 ): PickerChapterRow {
-  const unlocked =
-    props.mode === "novel"
-      ? chapter.accessState === "available"
-      : chapter.isUnlocked === true;
+  const unlocked = isChapterUnlocked(chapter);
   const price = Math.max(0, chapter.needFireMoney || 0);
   const originPrice = unlocked
     ? 0
@@ -1118,7 +1145,6 @@ function toggleChapter(id: number, checked: boolean) {
 .chapter-list {
   flex: 1 1 auto;
   min-height: 160px;
-  /* padding: 10px; */
   overflow-y: auto;
   border-radius: 16px;
   background: var(--gray-3);
@@ -1649,7 +1675,7 @@ function toggleChapter(id: number, checked: boolean) {
     height: calc(96px + env(safe-area-inset-bottom));
     background: linear-gradient(
       to bottom,
-      rgba(246, 237, 234, 0) 0%,
+      transparent 0%,
       var(--gray-3) 74%
     );
     content: "";

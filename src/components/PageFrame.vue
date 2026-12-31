@@ -1,11 +1,21 @@
 <script setup lang="ts">
+/**
+ * 主页面外框：提供左侧导航栏、主内容插槽与右下角下载队列悬浮入口。
+ */
 import { computed } from "vue";
 import { CloudDownload } from "@lucide/vue";
 
 import AppSidebar from "./AppSidebar.vue";
 import type { ViewName } from "../types";
 
-import { useAuth, useBookshelf, useJobs, useLibrary, useSettings, useWorkspace } from "../desk";
+import {
+  useAuth,
+  useBookshelf,
+  useJobs,
+  useLibrary,
+  useSettings,
+  useWorkspace,
+} from "../desk";
 
 const auth = useAuth();
 const bookshelf = useBookshelf();
@@ -16,6 +26,7 @@ const workspace = useWorkspace();
 
 const active = computed<ViewName>(() => workspace.activeEntry());
 
+/** 触发一级视图导航。 */
 function navigate(view: ViewName) {
   void workspace.navigate(view);
 }
@@ -35,8 +46,10 @@ function navigate(view: ViewName) {
     />
     <slot />
     <button
+      type="button"
       class="queue-fab"
       title="打开下载列表"
+      aria-label="打开下载列表"
       @click="jobs.queueOpen.value = true"
     >
       <CloudDownload :size="22" />
@@ -67,14 +80,21 @@ function navigate(view: ViewName) {
   height: 56px;
   border: 0;
   border-radius: 18px;
-  color: #fff;
-  background: var(--theme-color);
-  box-shadow: 0 12px 28px #a85d4250;
+  color: var(--on-brand);
+  background: var(--brand-9);
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--brand-10) 35%, transparent);
   place-items: center;
+  transition:
+    background-color 150ms ease,
+    transform 150ms ease;
 }
 .queue-fab:hover {
-  background: var(--theme-color-dark);
+  background: var(--brand-10);
   transform: translateY(-2px);
+}
+.queue-fab:focus-visible {
+  outline: 2px solid var(--brand-9);
+  outline-offset: 3px;
 }
 .queue-count {
   position: absolute;
@@ -84,8 +104,8 @@ function navigate(view: ViewName) {
   width: 27px;
   height: 27px;
   border-radius: 9px;
-  color: #a85d42;
-  background: #ffe0ce;
+  color: var(--brand-11);
+  background: var(--brand-4);
   font: 12px monospace;
   place-items: center;
 }
@@ -105,6 +125,15 @@ function navigate(view: ViewName) {
     width: 52px;
     height: 52px;
     border-radius: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .queue-fab {
+    transition: none;
+  }
+  .queue-fab:hover {
+    transform: none;
   }
 }
 </style>

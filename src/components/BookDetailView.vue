@@ -1,10 +1,14 @@
 <script setup lang="ts">
+/**
+ * 作品详情统一视图：供本地与远程作品详情页复用，按视口按需挂载桌面/移动布局及虚拟目录。
+ */
 import {
   computed,
   nextTick,
   onBeforeUnmount,
   onMounted,
   ref,
+  useId,
   watch,
   type ComponentPublicInstance,
 } from "vue";
@@ -86,7 +90,12 @@ const picker = usePicker();
 const remote = useRemote();
 const workspace = useWorkspace();
 
+const descriptionTitleId = useId();
+const introTitleId = useId();
+const directoryTitleId = useId();
+
 const novel = computed(() => props.work);
+const hasOnlineWork = computed(() => Boolean(novel.value?.novelId));
 const mediaTypes: MediaType[] = ["novel", "audio", "comic"];
 const descriptionExpanded = ref(false);
 const descriptionModalOpen = ref(false);
@@ -101,7 +110,6 @@ const {
 const selectedMedia = computed<MediaType>(
   () => novel.value?.bookshelfType || "novel",
 );
-const mode = selectedMedia;
 const remoteMedia = computed(() => props.media);
 const remoteMediaDetecting = computed(() => props.mediaDetecting);
 const mobileSwitchMediaTypes = computed(() =>
@@ -113,6 +121,8 @@ const compactViewport = ref(
     window.matchMedia("(max-width: 900px)").matches,
 );
 let compactViewportQuery: MediaQueryList | undefined;
+let directoryAttempt = 0;
+
 function syncCompactViewport() {
   compactViewport.value = compactViewportQuery?.matches ?? false;
 }
@@ -122,8 +132,21 @@ onMounted(() => {
   compactViewportQuery.addEventListener("change", syncCompactViewport);
 });
 onBeforeUnmount(() => {
+  directoryAttempt += 1;
   compactViewportQuery?.removeEventListener("change", syncCompactViewport);
 });
+
+watch(compactViewport, (compact) => {
+  if (!compact) directoryOpen.value = false;
+  else descriptionModalOpen.value = false;
+});
+
+const heroArtStyle = computed(() =>
+  novel.value?.novelCover
+    ? { backgroundImage: `url(${JSON.stringify(novel.value.novelCover)})` }
+    : undefined,
+);
+
 const directoryElement = ref<HTMLElement>();
 const directoryLoading = computed(() => online.directoryLoading.value);
 const directoryError = computed(() => online.directoryError.value);
@@ -133,7 +156,7 @@ const comicChapters = computed(() => online.comicChapters.value);
 const audioVolumes = computed(() => groupChaptersByVolume(audioChapters.value));
 const fallbackVolumes = computed(() => props.fallbackVolumes ?? []);
 const directoryVolumes = computed<BookDetailVolume[]>(() => {
-  if (mode.value === "novel") {
+  if (selectedMedia.value === "novel") {
     return textVolumes.value.map((volume) => ({
       title: volume.title,
       chapters: volume.chapters.map((chapter) => ({
@@ -146,7 +169,8 @@ const directoryVolumes = computed<BookDetailVolume[]>(() => {
     }));
   }
 
-  if (mode.value === "comic") {
+  if (selectedMedia.value === "comic") {
+    if (!comicChapters.value.length) return [];
     return [
       {
         title: "",
@@ -222,7 +246,9 @@ type DetailDrawerRow =
       height: number;
     };
 
+/** 仅在桌面视口下构建桌面目录虚拟行，避免窄屏浪费内存与计算。 */
 const desktopDirectoryRows = computed<DetailDesktopRow[]>(() => {
+  if (compactViewport.value) return [];
   const rows: DetailDesktopRow[] = [];
   displayVolumes.value.forEach((volume, volumeIndex) => {
     // 漫画没有分卷：不插卷标题，章节直接平铺。
@@ -237,11 +263,11 @@ const desktopDirectoryRows = computed<DetailDesktopRow[]>(() => {
         kind: "volume",
         key: `desktop-volume-${volumeIndex}`,
         title: volume.title,
-        // `.remote-volume-heading` 自身 40px + 8px 下边距，行高必须按 48 记账。
+        // `.remote-volume-heading` 自身 40px + 8px 下边距（上边距已清零），行高按 48 记账。
         height: 48,
       });
     }
-    if (mode.value === "comic") {
+    if (selectedMedia.value === "comic") {
       // 漫画桌面目录是双列封面卡，一行放两章；54px 行 + 7px 网格间距。
       for (let index = 0; index < volume.chapters.length; index += 2)
         rows.push({
@@ -263,7 +289,9 @@ const desktopDirectoryRows = computed<DetailDesktopRow[]>(() => {
   return rows;
 });
 
+/** 仅在移动端目录抽屉打开时惰性构建抽屉虚拟行。 */
 const drawerDirectoryRows = computed<DetailDrawerRow[]>(() => {
+  if (!directoryOpen.value) return [];
   const rows: DetailDrawerRow[] = [];
   let queueIndex = 0;
   displayVolumes.value.forEach((volume, volumeIndex) => {
@@ -283,10 +311,11 @@ const drawerDirectoryRows = computed<DetailDrawerRow[]>(() => {
     }
     for (const chapter of volume.chapters) {
       // 有声目录的序号是跨卷的播放队列位置，与桌面列表和播放器编号一致。
-      const queuePosition = mode.value === "audio" ? queueIndex++ : undefined;
+      const queuePosition =
+        selectedMedia.value === "audio" ? queueIndex++ : undefined;
       rows.push({
         kind: "chapter",
-        key: `drawer-${mode.value}-${volumeIndex}-${chapter.id}`,
+        key: `drawer-${selectedMedia.value}-${volumeIndex}-${chapter.id}`,
         id: chapter.id,
         title: chapter.title,
         volume: chapter.volume,
@@ -295,7 +324,7 @@ const drawerDirectoryRows = computed<DetailDrawerRow[]>(() => {
         index: queuePosition,
         cover: chapter.cover,
         // 漫画行要放下 44px 的封面缩略图，其余按文字行记账。
-        height: mode.value === "comic" ? 66 : 48,
+        height: selectedMedia.value === "comic" ? 66 : 48,
       });
     }
   });
@@ -362,7 +391,9 @@ function openComment(comment: BookComment) {
   workspace.openComments(discussionTab.value, comment.commentId);
 }
 function openDownload() {
-  if (novel.value) void picker.openChapterPicker(novel.value, mode.value);
+  if (novel.value && hasOnlineWork.value) {
+    void picker.openChapterPicker(novel.value, selectedMedia.value);
+  }
 }
 function selectMedia(media: MediaType) {
   if (remoteMedia.value[media]) remote.selectRemoteMedia(media);
@@ -397,27 +428,42 @@ function selectChapter(chapter: Pick<BookDetailChapter, "id" | "title" | "volume
 }
 function favoriteWork() {
   const work = novel.value;
-  if (work) void remote.toggleRemoteFavorite(work);
+  if (work && hasOnlineWork.value) void remote.toggleRemoteFavorite(work);
 }
+
+/**
+ * 预热当前作品类型的在线目录；以单调请求号淘汰切书或卸载前的过期错误提示。
+ *
+ * @param force 是否跳过缓存强制刷新目录。
+ */
 async function ensureDirectory(force = false) {
+  const attempt = ++directoryAttempt;
   const work = novel.value;
-  if (!work) return;
+  if (!work || !work.novelId) return;
   try {
-    await online.primeOnlineDirectory(work, mode.value, force);
+    await online.primeOnlineDirectory(work, selectedMedia.value, force);
   } catch (error) {
+    if (attempt !== directoryAttempt) return;
     // 已有本地目录兜底时在线目录失败不打扰用户；无本地内容时才弹出提示。
     if (!fallbackVolumes.value.length)
       reportError(error, "读取在线目录失败");
   }
 }
+
+/** 窄屏打开底部目录抽屉，桌面端滚动至页内目录区域。 */
 async function showDirectory() {
-  const isMobile = window.matchMedia("(max-width: 900px)").matches;
-  resetDrawerDirectory();
-  directoryOpen.value = isMobile;
-  if (isMobile) return;
+  if (compactViewport.value) {
+    directoryOpen.value = true;
+    await nextTick();
+    resetDrawerDirectory();
+    return;
+  }
   await nextTick();
+  const reduceMotion = window.matchMedia(
+    "(prefers-reduced-motion: reduce)",
+  ).matches;
   directoryElement.value?.scrollIntoView({
-    behavior: "smooth",
+    behavior: reduceMotion ? "auto" : "smooth",
     block: "nearest",
   });
 }
@@ -427,7 +473,7 @@ watch(
       novel.value?.novelId,
       novel.value?.mediaId,
       novel.value?.sourcePath,
-      mode.value,
+      selectedMedia.value,
     ] as const,
   () => {
     descriptionExpanded.value = false;
@@ -457,13 +503,15 @@ function groupChaptersByVolume(chapters: Chapter[]) {
 <template>
   <section v-if="novel" class="detail-page">
     <section class="book-hero" :class="{ 'without-cover': !novel.novelCover }">
-      <div
-        v-if="novel.novelCover"
-        class="hero-art"
-        :style="{ backgroundImage: `url('${novel.novelCover}')` }"
-        aria-hidden="true"
-      />
-      <div class="hero-shade" />
+      <template v-if="compactViewport">
+        <div
+          v-if="novel.novelCover"
+          class="hero-art"
+          :style="heroArtStyle"
+          aria-hidden="true"
+        />
+        <div class="hero-shade" />
+      </template>
       <header class="detail-navigation">
         <BackButton
           :variant="compactViewport ? 'overlay' : 'surface'"
@@ -473,7 +521,7 @@ function groupChaptersByVolume(chapters: Chapter[]) {
         />
         <span class="local-label"><LibraryBig :size="14" />{{ props.badgeLabel }}</span>
       </header>
-      <div class="hero-copy">
+      <div v-if="compactViewport" class="hero-copy">
         <h2>{{ novel.novelName }}</h2>
         <div class="hero-meta-row">
           <span class="hero-author">{{ novel.authorName || "未知作者" }}</span
@@ -489,191 +537,203 @@ function groupChaptersByVolume(chapters: Chapter[]) {
       </div>
     </section>
 
-    <section class="desktop-book-workbench">
-      <section class="desktop-cover-card glass">
-        <div
-          class="desktop-cover"
-          :class="{ 'without-cover': !novel.novelCover }"
-        >
-          <img
-            v-if="novel.novelCover"
-            :src="novel.novelCover"
-            :alt="`${novel.novelName} 封面`"
-          /><BookOpen v-else :size="54" />
-        </div>
-      </section>
-      <section class="desktop-book-overview glass">
-        <div class="desktop-book-copy">
-          <h2>{{ novel.novelName }}</h2>
-          <p class="desktop-author">{{ novel.authorName || "未知作者" }}</p>
+    <template v-if="!compactViewport">
+      <section class="desktop-book-workbench">
+        <section class="desktop-cover-card glass">
           <div
-            v-if="
-              remoteStatusLabel ||
-              novel.typeName ||
-              novel.bookshelfName ||
-              novel.tags?.length
-            "
-            class="desktop-tags"
-            aria-label="作品标签"
+            class="desktop-cover"
+            :class="{ 'without-cover': !novel.novelCover }"
           >
-            <span
-              v-if="remoteStatusLabel"
-              class="status-tag"
-              :class="{ finished: novel.isFinish }"
-              >{{ remoteStatusLabel }}</span
-            ><span v-if="novel.typeName || novel.bookshelfName">{{
-              novel.typeName || novel.bookshelfName
-            }}</span
-            ><span v-for="tag in novel.tags || []" :key="tag">{{ tag }}</span>
+            <img
+              v-if="novel.novelCover"
+              :src="novel.novelCover"
+              :alt="`${novel.novelName} 封面`"
+            /><BookOpen v-else :size="54" />
           </div>
-          <button
-            class="desktop-description-preview"
-            :disabled="!novel.description"
-            @click="descriptionModalOpen = true"
-          >
-            <span>{{ novel.description || "暂无简介" }}</span>
-          </button>
-          <div class="desktop-primary-actions">
-            <button
-              class="desktop-start-reading"
-              :disabled="Boolean(props.primaryDisabled)"
-              @click="emit('primary')"
+        </section>
+        <section class="desktop-book-overview glass">
+          <div class="desktop-book-copy">
+            <h2>{{ novel.novelName }}</h2>
+            <p class="desktop-author">{{ novel.authorName || "未知作者" }}</p>
+            <div
+              v-if="
+                remoteStatusLabel ||
+                novel.typeName ||
+                novel.bookshelfName ||
+                novel.tags?.length
+              "
+              class="desktop-tags"
+              aria-label="作品标签"
             >
-              <Play :size="18" />{{ props.primaryLabel }}
-            </button>
+              <span
+                v-if="remoteStatusLabel"
+                class="status-tag"
+                :class="{ finished: novel.isFinish }"
+                >{{ remoteStatusLabel }}</span
+              ><span v-if="novel.typeName || novel.bookshelfName">{{
+                novel.typeName || novel.bookshelfName
+              }}</span
+              ><span v-for="tag in novel.tags || []" :key="tag">{{ tag }}</span>
+            </div>
             <button
-              class="desktop-favorite"
-              :class="{ favorited: isFavorite }"
-              :disabled="favoriteBusy"
-              :aria-label="isFavorite ? '取消收藏' : '收藏'"
-              @click="favoriteWork"
+              type="button"
+              class="desktop-description-preview"
+              :disabled="!novel.description"
+              @click="descriptionModalOpen = true"
             >
-              <LoaderCircle v-if="favoriteBusy" class="spin" :size="17" />
-              <Bookmark
-                v-else
-                :size="17"
-                :fill="isFavorite ? 'currentColor' : 'none'"
-              />{{ isFavorite ? "已收藏" : "收藏" }}
+              <span>{{ novel.description || "暂无简介" }}</span>
             </button>
-            <button class="desktop-action" @click="openDownload">
-              <Download :size="17" />{{ props.downloadLabel || "下载" }}
-            </button>
-            <button
-              v-if="props.showExport"
-              class="desktop-action"
-              :disabled="Boolean(props.exporting) || Boolean(props.exportDisabled)"
-              @click="emit('export')"
-            >
-              <FileDown :size="17" />{{
-                props.exporting ? "正在导出" : props.exportLabel || "导出"
+            <div class="desktop-primary-actions">
+              <button
+                type="button"
+                class="desktop-start-reading"
+                :disabled="Boolean(props.primaryDisabled)"
+                @click="emit('primary')"
+              >
+                <Play :size="18" />{{ props.primaryLabel }}
+              </button>
+              <button
+                type="button"
+                class="desktop-favorite"
+                :class="{ favorited: isFavorite }"
+                :disabled="favoriteBusy || !hasOnlineWork"
+                :aria-label="isFavorite ? '取消收藏' : '收藏'"
+                @click="favoriteWork"
+              >
+                <LoaderCircle v-if="favoriteBusy" class="spin" :size="17" />
+                <Bookmark
+                  v-else
+                  :size="17"
+                  :fill="isFavorite ? 'currentColor' : 'none'"
+                />{{ isFavorite ? "已收藏" : "收藏" }}
+              </button>
+              <button
+                type="button"
+                class="desktop-action"
+                :disabled="!hasOnlineWork"
+                @click="openDownload"
+              >
+                <Download :size="17" />{{ props.downloadLabel || "下载" }}
+              </button>
+              <button
+                v-if="props.showExport"
+                type="button"
+                class="desktop-action"
+                :disabled="Boolean(props.exporting) || Boolean(props.exportDisabled)"
+                @click="emit('export')"
+              >
+                <FileDown :size="17" />{{
+                  props.exporting ? "正在导出" : props.exportLabel || "导出"
+                }}
+              </button>
+            </div>
+            <div class="desktop-secondary-actions">
+              <LoaderCircle v-if="remoteMediaDetecting" class="spin" :size="16" />
+              <ListTree v-else :size="16" />
+              {{
+                remoteMediaDetecting
+                  ? "正在探测有声与漫画"
+                  : "目录仅显示当前作品类型，其他类型请切换查看"
               }}
-            </button>
+            </div>
           </div>
-          <div class="desktop-secondary-actions">
-            <LoaderCircle v-if="remoteMediaDetecting" class="spin" :size="16" />
-            <ListTree v-else :size="16" />
-            {{
-              remoteMediaDetecting
-                ? "正在探测有声与漫画"
-                : "目录仅显示当前作品类型，其他类型请切换查看"
-            }}
+        </section>
+        <aside class="desktop-book-facts glass" aria-label="作品信息">
+          <div class="desktop-score-card" :class="scoreToneClass(novel.score)">
+            <div>
+              <small>源站评分</small
+              ><strong>{{
+                novel.score != null ? novel.score.toFixed(1) : "--"
+              }}</strong>
+            </div>
+            <span><Star :size="15" fill="currentColor" />仅作参考</span>
           </div>
-        </div>
-      </section>
-      <aside class="desktop-book-facts glass" aria-label="作品信息">
-        <div class="desktop-score-card" :class="scoreToneClass(novel.score)">
-          <div>
-            <small>源站评分</small
-            ><strong>{{
-              novel.score != null ? novel.score.toFixed(1) : "--"
-            }}</strong>
+          <div class="desktop-key-metrics" aria-label="作品核心数据">
+            <div>
+              <BookOpen :size="16" /><strong>{{
+                formatMetric(novel.characterCount)
+              }}</strong
+              ><span>字数</span>
+            </div>
+            <div>
+              <Ticket :size="16" /><strong>{{
+                formatMetric(novel.ticketCount)
+              }}</strong
+              ><span>月票</span>
+            </div>
+            <div>
+              <Heart :size="16" fill="currentColor" /><strong>{{
+                formatMetric(novel.markCount)
+              }}</strong
+              ><span>点赞</span>
+            </div>
           </div>
-          <span><Star :size="15" fill="currentColor" />仅作参考</span>
-        </div>
-        <div class="desktop-key-metrics" aria-label="作品核心数据">
-          <div>
-            <BookOpen :size="16" /><strong>{{
-              formatMetric(novel.characterCount)
-            }}</strong
-            ><span>字数</span>
-          </div>
-          <div>
-            <Ticket :size="16" /><strong>{{
-              formatMetric(novel.ticketCount)
-            }}</strong
-            ><span>月票</span>
-          </div>
-          <div>
-            <Heart :size="16" fill="currentColor" /><strong>{{
-              formatMetric(novel.markCount)
-            }}</strong
-            ><span>点赞</span>
-          </div>
-        </div>
-        <div
-          v-if="bookFacts.length"
-          class="desktop-fact-table"
-          aria-label="作品详细信息"
-        >
-          <div v-for="fact in bookFacts" :key="fact.label">
-            <span>{{ fact.label }}</span
-            ><strong>{{ fact.value }}</strong>
-          </div>
-        </div>
-      </aside>
-    </section>
-
-    <ModalShell
-      :open="descriptionModalOpen"
-      @close="descriptionModalOpen = false"
-    >
-      <section
-        class="description-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="remote-full-description-title"
-      >
-        <header>
-          <div>
-            <small>ABOUT THIS BOOK</small>
-            <h3 id="remote-full-description-title">内容简介</h3>
-          </div>
-          <IconButton
-            label="关闭简介"
-            size="sm"
-            @click="descriptionModalOpen = false"
+          <div
+            v-if="bookFacts.length"
+            class="desktop-fact-table"
+            aria-label="作品详细信息"
           >
-            <X :size="16" />
-          </IconButton>
-        </header>
-        <p>{{ novel.description || "暂无简介" }}</p>
+            <div v-for="fact in bookFacts" :key="fact.label">
+              <span>{{ fact.label }}</span
+              ><strong>{{ fact.value }}</strong>
+            </div>
+          </div>
+        </aside>
       </section>
-    </ModalShell>
 
-    <section class="desktop-content-tabs" aria-label="作品类型">
-      <button
-        v-for="media in mediaTypes"
-        :key="media"
-        class="desktop-content-tab glass"
-        :class="{ active: selectedMedia === media }"
-        :disabled="!remoteMedia[media]"
-        :title="mediaDescription(media)"
-        @click="selectMedia(media)"
+      <ModalShell
+        :open="descriptionModalOpen"
+        @close="descriptionModalOpen = false"
       >
-        <Headphones v-if="media === 'audio'" :size="23" />
-        <ImageIcon v-else-if="media === 'comic'" :size="23" />
-        <BookOpen v-else :size="23" />
-        <span>
-          <strong>{{
-            media === "audio" ? "有声" : media === "comic" ? "漫画" : "小说"
-          }}</strong>
-          <small>{{ mediaDescription(media) }}</small>
-        </span>
-        <ChevronRight :size="18" />
-      </button>
-    </section>
+        <section
+          class="description-modal"
+          role="dialog"
+          aria-modal="true"
+          :aria-labelledby="descriptionTitleId"
+        >
+          <header>
+            <div>
+              <small>ABOUT THIS BOOK</small>
+              <h3 :id="descriptionTitleId">内容简介</h3>
+            </div>
+            <IconButton
+              label="关闭简介"
+              size="sm"
+              @click="descriptionModalOpen = false"
+            >
+              <X :size="16" />
+            </IconButton>
+          </header>
+          <p>{{ novel.description || "暂无简介" }}</p>
+        </section>
+      </ModalShell>
 
-    <section class="book-detail-sheet">
+      <section class="desktop-content-tabs" aria-label="作品类型">
+        <button
+          v-for="media in mediaTypes"
+          :key="media"
+          type="button"
+          class="desktop-content-tab glass"
+          :class="{ active: selectedMedia === media }"
+          :disabled="!remoteMedia[media]"
+          :title="mediaDescription(media)"
+          @click="selectMedia(media)"
+        >
+          <Headphones v-if="media === 'audio'" :size="23" />
+          <ImageIcon v-else-if="media === 'comic'" :size="23" />
+          <BookOpen v-else :size="23" />
+          <span>
+            <strong>{{
+              media === "audio" ? "有声" : media === "comic" ? "漫画" : "小说"
+            }}</strong>
+            <small>{{ mediaDescription(media) }}</small>
+          </span>
+          <ChevronRight :size="18" />
+        </button>
+      </section>
+    </template>
+
+    <section v-else class="book-detail-sheet">
       <section class="summary-row" aria-label="作品核心数据">
         <div>
           <BookOpen :size="16" /><strong>{{
@@ -698,6 +758,7 @@ function groupChaptersByVolume(chapters: Chapter[]) {
         <button
           v-for="media in mobileSwitchMediaTypes"
           :key="media"
+          type="button"
           class="format-switch glass"
           :class="`${media}-switch`"
           :disabled="!remoteMedia[media]"
@@ -736,23 +797,28 @@ function groupChaptersByVolume(chapters: Chapter[]) {
           >{{ novel.typeName || novel.bookshelfName }}</span
         ><span v-for="tag in novel.tags || []" :key="tag">{{ tag }}</span>
       </section>
-      <section class="book-intro" aria-labelledby="book-intro-title">
+      <section class="book-intro" :aria-labelledby="introTitleId">
         <div class="section-title">
           <span />
-          <h3 id="book-intro-title">内容简介</h3>
+          <h3 :id="introTitleId">内容简介</h3>
         </div>
         <p :class="{ expanded: descriptionExpanded }">
           {{ novel.description || "暂无简介" }}
         </p>
         <button
           v-if="novel.description && novel.description.length > 104"
+          type="button"
           class="expand-description"
           @click="descriptionExpanded = !descriptionExpanded"
         >
           {{ descriptionExpanded ? "收起简介" : "展开简介" }}
         </button>
       </section>
-      <button class="mobile-latest-chapter" @click="showDirectory">
+      <button
+        type="button"
+        class="mobile-latest-chapter"
+        @click="showDirectory"
+      >
         <span class="latest-badge">最近</span>
         <span class="latest-copy">
           <strong>{{ novel.latestChapterTitle || "暂无最新章节信息" }}</strong>
@@ -771,7 +837,7 @@ function groupChaptersByVolume(chapters: Chapter[]) {
             :model-value="discussionTab"
             @update:model-value="selectDiscussionTab"
           />
-          <button class="all-comments" @click="openComments">
+          <button type="button" class="all-comments" @click="openComments">
             全部评论<ChevronRight :size="15" />
           </button>
         </header>
@@ -785,7 +851,7 @@ function groupChaptersByVolume(chapters: Chapter[]) {
           class="discussion-state error"
         >
           <span>{{ discussion.error }}</span>
-          <button @click="reloadDiscussion">重试</button>
+          <button type="button" @click="reloadDiscussion">重试</button>
         </div>
         <div v-else-if="!discussion.items.length" class="discussion-state">
           <MessageCircle :size="22" />
@@ -803,13 +869,14 @@ function groupChaptersByVolume(chapters: Chapter[]) {
         </div>
       </section>
       <section
+        v-if="!compactViewport"
         class="remote-directory-panel glass"
-        aria-labelledby="remote-directory-title"
+        :aria-labelledby="directoryTitleId"
       >
         <header class="remote-panel-heading">
           <div>
             <small>DIRECTORY</small>
-            <h3 id="remote-directory-title">{{ currentMediaLabel }}目录</h3>
+            <h3 :id="directoryTitleId">{{ currentMediaLabel }}目录</h3>
           </div>
           <span v-if="currentDirectoryCount"
             >{{ currentDirectoryCount }} 章</span
@@ -829,7 +896,7 @@ function groupChaptersByVolume(chapters: Chapter[]) {
         >
           <span>{{ visibleDirectoryError }}</span>
           <div class="directory-error-actions">
-            <button @click="ensureDirectory(true)">重试</button>
+            <button type="button" @click="ensureDirectory(true)">重试</button>
           </div>
         </div>
         <div
@@ -854,13 +921,14 @@ function groupChaptersByVolume(chapters: Chapter[]) {
             <div
               v-else
               class="remote-volume-chapters"
-              :class="{ 'remote-comic-chapters': mode === 'comic' }"
+              :class="{ 'remote-comic-chapters': selectedMedia === 'comic' }"
             >
               <button
                 v-for="chapter in row.chapters"
                 :key="chapter.id"
+                type="button"
                 class="remote-chapter-row"
-                :class="{ 'remote-comic-row': mode === 'comic' }"
+                :class="{ 'remote-comic-row': selectedMedia === 'comic' }"
                 @click="selectChapter(chapter)"
               >
                 <img
@@ -872,13 +940,13 @@ function groupChaptersByVolume(chapters: Chapter[]) {
                   decoding="async"
                 />
                 <ImageIcon
-                  v-else-if="mode === 'comic'"
+                  v-else-if="selectedMedia === 'comic'"
                   class="remote-comic-cover"
                   :size="18"
                 />
                 <strong>{{ chapter.title }}</strong>
                 <span
-                  v-if="isChapterDownloaded(mode, chapter)"
+                  v-if="isChapterDownloaded(selectedMedia, chapter)"
                   class="chapter-badge downloaded"
                   title="已下载"
                   ><CheckCircle2 :size="12" aria-label="已下载" />已下载</span
@@ -894,7 +962,7 @@ function groupChaptersByVolume(chapters: Chapter[]) {
                     aria-label="已解锁"
                   />VIP</span
                 >
-                <ChevronRight v-if="mode === 'comic'" :size="13" />
+                <ChevronRight v-if="selectedMedia === 'comic'" :size="13" />
                 <Play v-else :size="13" />
               </button>
             </div>
@@ -909,127 +977,149 @@ function groupChaptersByVolume(chapters: Chapter[]) {
         </div>
       </section>
     </section>
-    <nav class="mobile-reading-bar" aria-label="作品操作">
-      <button class="directory-action" title="浏览目录" @click="showDirectory">
-        <ListTree :size="21" /><span>目录</span></button
-      ><button class="online-action" title="下载章节" @click="openDownload">
-        <Download :size="20" /><span>下载</span></button
-      ><button
-        v-if="props.showExport"
-        class="directory-action"
-        title="导出"
-        :disabled="Boolean(props.exporting) || Boolean(props.exportDisabled)"
-        @click="emit('export')"
+    <template v-if="compactViewport">
+      <nav class="mobile-reading-bar" aria-label="作品操作">
+        <button
+          type="button"
+          class="directory-action"
+          title="浏览目录"
+          @click="showDirectory"
+        >
+          <ListTree :size="21" /><span>目录</span></button
+        ><button
+          type="button"
+          class="online-action"
+          title="下载章节"
+          :disabled="!hasOnlineWork"
+          @click="openDownload"
+        >
+          <Download :size="20" /><span>下载</span></button
+        ><button
+          v-if="props.showExport"
+          type="button"
+          class="directory-action"
+          title="导出"
+          :disabled="Boolean(props.exporting) || Boolean(props.exportDisabled)"
+          @click="emit('export')"
+        >
+          <FileDown :size="21" /><span>{{
+            props.exporting ? "导出中" : "导出"
+          }}</span></button
+        ><button
+          type="button"
+          class="favorite-action"
+          :class="{ favorited: isFavorite }"
+          :disabled="favoriteBusy || !hasOnlineWork"
+          :aria-label="isFavorite ? '取消收藏' : '收藏'"
+          @click="favoriteWork"
+        >
+          <LoaderCircle v-if="favoriteBusy" class="spin" :size="18" />
+          <Bookmark
+            v-else
+            :size="18"
+            :fill="isFavorite ? 'currentColor' : 'none'"
+          /><span>{{ isFavorite ? "已收藏" : "收藏" }}</span></button
+        ><button
+          type="button"
+          class="primary-action"
+          :disabled="Boolean(props.primaryDisabled)"
+          @click="emit('primary')"
+        >
+          <Play :size="17" />{{ props.primaryLabel }}
+        </button>
+      </nav>
+      <DrawerShell
+        :open="directoryOpen"
+        align="bottom"
+        :title="`${currentMediaLabel}目录`"
+        :body-ref="setDrawerDirectoryElement"
+        @close="directoryOpen = false"
+        @scroll="handleDrawerDirectoryScroll"
       >
-        <FileDown :size="21" /><span>{{
-          props.exporting ? "导出中" : "导出"
-        }}</span></button
-      ><button
-        class="favorite-action"
-        :class="{ favorited: isFavorite }"
-        :disabled="favoriteBusy"
-        :aria-label="isFavorite ? '取消收藏' : '收藏'"
-        @click="favoriteWork"
-      >
-        <LoaderCircle v-if="favoriteBusy" class="spin" :size="18" />
-        <Bookmark
-          v-else
-          :size="18"
-          :fill="isFavorite ? 'currentColor' : 'none'"
-        /><span>{{ isFavorite ? "已收藏" : "收藏" }}</span></button
-      ><button
-        class="primary-action"
-        :disabled="Boolean(props.primaryDisabled)"
-        @click="emit('primary')"
-      >
-        <Play :size="17" />{{ props.primaryLabel }}
-      </button>
-    </nav>
-    <DrawerShell
-      :open="directoryOpen"
-      align="bottom"
-      :title="`${currentMediaLabel}目录`"
-      :body-ref="setDrawerDirectoryElement"
-      @close="directoryOpen = false"
-      @scroll="handleDrawerDirectoryScroll"
-    >
-      <div v-if="directoryLoading && !currentDirectoryCount" class="drawer-state">
-        <LoaderCircle class="spin" :size="24" />正在读取目录
-      </div>
-      <div
-        v-else-if="visibleDirectoryError && !currentDirectoryCount"
-        class="drawer-state error"
-      >
-        <span>{{ visibleDirectoryError }}</span>
-        <button @click="ensureDirectory(true)">重试</button>
-      </div>
-      <template v-else-if="currentDirectoryCount">
         <div
-          :style="{ height: `${drawerDirectoryWindow.top}px` }"
-          aria-hidden="true"
-        ></div>
-        <template v-for="row in drawerDirectoryWindow.rows" :key="row.key">
+          v-if="directoryLoading && !currentDirectoryCount"
+          class="drawer-state"
+        >
+          <LoaderCircle class="spin" :size="24" />正在读取目录
+        </div>
+        <div
+          v-else-if="visibleDirectoryError && !currentDirectoryCount"
+          class="drawer-state error"
+        >
+          <span>{{ visibleDirectoryError }}</span>
+          <button type="button" @click="ensureDirectory(true)">重试</button>
+        </div>
+        <template v-else-if="currentDirectoryCount">
           <div
-            v-if="row.kind === 'gap'"
-            class="remote-volume-gap"
-            :style="{ height: `${row.height}px` }"
+            :style="{ height: `${drawerDirectoryWindow.top}px` }"
             aria-hidden="true"
           ></div>
-          <DirectoryGroupTitle
-            v-else-if="row.kind === 'volume'"
-            :label="row.title"
-          />
-          <button
-            v-else
-            class="remote-drawer-row"
-            :class="{ 'remote-comic-row': mode === 'comic' }"
-            @click="selectChapter(row)"
-          >
-            <span v-if="row.index !== undefined" class="remote-drawer-index">{{
-              String(row.index + 1).padStart(3, "0")
-            }}</span>
-            <img
-              v-if="row.cover"
-              class="remote-comic-cover"
-              :src="row.cover"
-              :alt="`${row.title} 预览`"
-              loading="lazy"
-              decoding="async"
+          <template v-for="row in drawerDirectoryWindow.rows" :key="row.key">
+            <div
+              v-if="row.kind === 'gap'"
+              class="remote-volume-gap"
+              :style="{ height: `${row.height}px` }"
+              aria-hidden="true"
+            ></div>
+            <DirectoryGroupTitle
+              v-else-if="row.kind === 'volume'"
+              :label="row.title"
             />
-            <ImageIcon
-              v-else-if="mode === 'comic'"
-              class="remote-comic-cover"
-              :size="21"
-            />
-            <strong>{{ row.title }}</strong>
-            <span
-              v-if="isChapterDownloaded(mode, row)"
-              class="chapter-badge downloaded"
-              title="已下载"
-              ><CheckCircle2 :size="12" aria-label="已下载" />已下载</span
+            <button
+              v-else
+              type="button"
+              class="remote-drawer-row"
+              :class="{ 'remote-comic-row': selectedMedia === 'comic' }"
+              @click="selectChapter(row)"
             >
-            <span
-              v-else-if="row.isVip"
-              class="chapter-badge vip"
-              :class="{ unlocked: row.isUnlocked === true }"
-              :title="row.isUnlocked === true ? '已解锁' : 'VIP 章节'"
-              ><LockKeyholeOpen
-                v-if="row.isUnlocked === true"
-                :size="12"
-                aria-label="已解锁"
-              />VIP</span
-            >
-            <ChevronRight v-if="mode === 'comic'" :size="16" />
-            <Play v-else :size="16" />
-          </button>
+              <span v-if="row.index !== undefined" class="remote-drawer-index">{{
+                String(row.index + 1).padStart(3, "0")
+              }}</span>
+              <img
+                v-if="row.cover"
+                class="remote-comic-cover"
+                :src="row.cover"
+                :alt="`${row.title} 预览`"
+                loading="lazy"
+                decoding="async"
+              />
+              <ImageIcon
+                v-else-if="selectedMedia === 'comic'"
+                class="remote-comic-cover"
+                :size="21"
+              />
+              <strong>{{ row.title }}</strong>
+              <span
+                v-if="isChapterDownloaded(selectedMedia, row)"
+                class="chapter-badge downloaded"
+                title="已下载"
+                ><CheckCircle2 :size="12" aria-label="已下载" />已下载</span
+              >
+              <span
+                v-else-if="row.isVip"
+                class="chapter-badge vip"
+                :class="{ unlocked: row.isUnlocked === true }"
+                :title="row.isUnlocked === true ? '已解锁' : 'VIP 章节'"
+                ><LockKeyholeOpen
+                  v-if="row.isUnlocked === true"
+                  :size="12"
+                  aria-label="已解锁"
+                />VIP</span
+              >
+              <ChevronRight v-if="selectedMedia === 'comic'" :size="16" />
+              <Play v-else :size="16" />
+            </button>
+          </template>
+          <div
+            :style="{ height: `${drawerDirectoryWindow.bottom}px` }"
+            aria-hidden="true"
+          ></div>
         </template>
-        <div
-          :style="{ height: `${drawerDirectoryWindow.bottom}px` }"
-          aria-hidden="true"
-        ></div>
-      </template>
-      <div v-else class="drawer-state"><ListTree :size="24" />暂无目录内容</div>
-    </DrawerShell>
+        <div v-else class="drawer-state">
+          <ListTree :size="24" />暂无目录内容
+        </div>
+      </DrawerShell>
+    </template>
   </section>
   <main v-else class="detail-page detail-state">
     <header class="detail-navigation">
@@ -1118,7 +1208,7 @@ function groupChaptersByVolume(chapters: Chapter[]) {
   font: inherit;
   font-size: 12px;
 }
-.desktop-action:hover {
+.desktop-action:hover:not(:disabled) {
   border-color: var(--brand-7);
   color: var(--brand-11);
   background: var(--brand-2);
@@ -1670,7 +1760,7 @@ svg.remote-comic-cover {
     font: inherit;
     font-size: 13px;
   }
-  .desktop-start-reading:hover {
+  .desktop-start-reading:hover:not(:disabled) {
     background: #d96746;
   }
   .desktop-favorite {
@@ -2382,7 +2472,8 @@ svg.remote-comic-cover {
   background: var(--success-3);
 }
 .desktop-start-reading:disabled,
-.desktop-action:disabled {
+.desktop-action:disabled,
+.primary-action:disabled {
   cursor: not-allowed;
   opacity: 0.5;
 }

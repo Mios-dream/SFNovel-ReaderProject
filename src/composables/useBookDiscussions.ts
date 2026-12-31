@@ -1,8 +1,14 @@
+/**
+ * 作品评论与书评的双页签分页加载组合式函数。
+ *
+ * 切换作品时自动作废旧请求并重置两栏状态；作品编号无效（`<= 0`）时不发请求。
+ */
 import { computed, reactive, ref, watch, type ComputedRef } from "vue";
 import type { BookComment, Novel } from "../types";
 import { useRemote } from "../desk";
 import { nativeErrorMessage } from "../utils/native";
 
+/** 讨论区页签：普通评论或长书评。 */
 export type DiscussionTab = "comments" | "reviews";
 
 type DiscussionState = {
@@ -29,6 +35,13 @@ function emptyDiscussion(): DiscussionState {
   };
 }
 
+/**
+ * 管理指定作品的评论与书评分页状态。
+ *
+ * @param novel 当前作品的响应式引用；缺少或 `novelId <= 0` 时不发起请求。
+ * @param pageSize 单页请求条数。
+ * @param initialTab 初始激活的页签，默认为 `"comments"`。
+ */
 export function useBookDiscussions(
   novel: ComputedRef<Novel | undefined>,
   pageSize: number,
@@ -50,14 +63,19 @@ export function useBookDiscussions(
 
   async function load(tab: DiscussionTab, reset = false) {
     const work = novel.value;
-    if (!work) return;
+    if (!work || work.novelId <= 0) return;
     const state = states[tab];
-    if (!reset && (!state.loaded || state.loading || state.loadingMore || !state.hasMore))
+    if (
+      !reset &&
+      (!state.loaded || state.loading || state.loadingMore || !state.hasMore)
+    ) {
       return;
+    }
     const request = ++requests[tab];
     const page = reset ? 0 : state.page + 1;
     if (reset) {
       state.loading = true;
+      state.loadingMore = false;
       state.error = "";
     } else {
       state.loadingMore = true;
@@ -108,17 +126,20 @@ export function useBookDiscussions(
     }
   }
 
+  /** 切换当前页签，未加载且无在途请求时按需触发首屏加载。 */
   function selectTab(tab: DiscussionTab) {
     activeTab.value = tab;
-    if (!states[tab].loaded) void load(tab, true);
+    if (!states[tab].loaded && !states[tab].loading) void load(tab, true);
     if (tab === "reviews" && !states.comments.loaded && !states.comments.loading)
       void load("comments", true);
   }
 
+  /** 加载当前页签的下一页内容。 */
   function loadMore() {
     void load(activeTab.value, false);
   }
 
+  /** 重置并重新加载当前页签。 */
   function reload() {
     void load(activeTab.value, true);
   }

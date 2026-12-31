@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+/**
+ * 我的书架页：展示远端收藏作品的分类筛选、页内检索与分页浏览。
+ */
+import { computed, nextTick, ref, watch } from "vue";
 import {
   BookMarked,
   ChevronLeft,
@@ -13,10 +16,11 @@ import NovelCard from "../components/NovelCard.vue";
 import PageFrame from "../components/PageFrame.vue";
 import IconButton from "../components/ui/IconButton.vue";
 
-import { useBookshelf, usePicker, useRemote } from "../desk";
+import { useAuth, useBookshelf, usePicker, useRemote } from "../desk";
 import { useBackLayer } from "../desk/backLayers";
 import { formatMonthDay } from "../utils/format";
 
+const auth = useAuth();
 const bookshelf = useBookshelf();
 const picker = usePicker();
 const remote = useRemote();
@@ -71,21 +75,35 @@ function dismissSearch(event: MouseEvent) {
   closeSearch();
 }
 
-// 书架分页和分类筛选由父级计算，页面只负责转发用户操作。
 /**
- * 读取页码输入并将其限制在书架有效页码范围。
+ * 读取页码输入并将其限制在书架有效页码范围；空输入回退至当前页码。
+ *
  * @param event 页码输入框的变更事件。
- * @returns 无返回值。
  */
 function jumpToPage(event: Event) {
   const input = event.target as HTMLInputElement;
-  const requestedPage = Number(input.value);
+  const raw = input.value.trim();
+  const requestedPage = raw !== "" ? Number(raw) : Number.NaN;
   const page = Number.isInteger(requestedPage)
     ? Math.min(Math.max(requestedPage, 1), bookshelf.bookshelfTotalPages.value)
     : bookshelf.bookshelfPage.value;
   input.value = String(page);
   bookshelf.setBookshelfPage(page);
 }
+
+watch(
+  [
+    () => auth.auth.value.authenticated,
+    () => auth.auth.value.appAuthenticated,
+    () => auth.auth.value.webAuthenticated,
+    () => auth.auth.value.userName,
+  ],
+  ([authenticated]) => {
+    if (authenticated && !bookshelf.bookshelfLoaded.value) {
+      void bookshelf.loadBookshelf();
+    }
+  },
+);
 </script>
 
 <template>
@@ -170,6 +188,7 @@ function jumpToPage(event: Event) {
           <button
             v-for="category in bookshelf.bookshelfCategories.value"
             :key="category"
+            type="button"
             class="category-tab"
             :class="{ active: bookshelf.bookshelfCategory.value === category }"
             @click="bookshelf.selectBookshelfCategory(category)"
@@ -459,10 +478,7 @@ function jumpToPage(event: Event) {
   }
   .shelf-grid :deep(.novel-card) {
     position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 7px;
+    display: block;
     min-height: 0;
     padding: 0;
     border: 0;
@@ -471,18 +487,24 @@ function jumpToPage(event: Event) {
     box-shadow: none;
     backdrop-filter: none;
   }
+  .shelf-grid :deep(.novel-card-main) {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
+  }
   .shelf-grid :deep(.novel-card:hover) {
     box-shadow: none;
     transform: none;
   }
-  .shelf-grid :deep(.novel-card img),
+  .shelf-grid :deep(.novel-card-main img),
   .shelf-grid :deep(.novel-cover-placeholder) {
     width: 100%;
     height: auto;
     aspect-ratio: 3 / 4;
     border-radius: 10px;
   }
-  .shelf-grid :deep(.novel-card img) {
+  .shelf-grid :deep(.novel-card-main img) {
     display: block;
     object-fit: cover;
   }

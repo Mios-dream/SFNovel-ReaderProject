@@ -21,13 +21,9 @@ const LEADING_TITLE_PATTERN = /^##\s+.+\r?\n+/;
 /**
  * 拆分本地章节正文。
  *
- * # 参数
- * - `rawContent`：章节文件内容，图片以 markdown 相对路径引用。
- * - `resolveImage`：把 `imgs/xxx` 转成渲染进程可加载的地址。
- *
- * # 返回
- * 按出现顺序排列的文本段与插图段。首尾的纯文本段不会被丢弃，
- * 但空文本段不会产生。
+ * @param rawContent 章节文件内容，图片以 markdown 相对路径引用。
+ * @param resolveImage 把 `imgs/xxx` 转成渲染进程可加载的地址。
+ * @returns 按出现顺序排列的文本段与插图段。
  */
 export function parseLocalChapterParts(
   rawContent: string,
@@ -44,7 +40,7 @@ export function parseLocalChapterParts(
     parts.push({
       type: "image",
       alt: match[1] || "章节插图",
-      src: resolveImage(match[2]),
+      src: resolveImage(match[2].replace(/\\/g, "/")),
     });
     lastIndex = index + match[0].length;
   }
@@ -55,18 +51,13 @@ export function parseLocalChapterParts(
 }
 
 /**
- * 拆分离线章节正文。
+ * 拆分在线章节正文。
  *
  * 在线正文的图片已经被后端下载并改写为占位符，这里只负责按占位符切开，
  * 文本段会 trim——在线正文以换行拼接，直接排版会出现多余行距。
  *
- * # 参数
- * - `payload.content`：带 `{{image:n}}` 占位符的正文。
- * - `payload.images`：占位符序号对应的可读图片地址。
- * - `payload.title`：章节标题，用于生成插图说明。
- *
- * # 返回
- * 文本段与插图段交替排列的序列；占位符指向不存在的图片时跳过该插图。
+ * @param payload 在线章节数据，包含带 `{{image:n}}` 占位符的正文、图片地址数组与章标题。
+ * @returns 文本段与插图段交替排列的序列；占位符指向不存在的图片时跳过该插图。
  */
 export function parseOnlineChapterParts(payload: {
   content: string;

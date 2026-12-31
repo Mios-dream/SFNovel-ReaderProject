@@ -22,13 +22,13 @@ type Bucket = { red: number; green: number; blue: number; weight: number };
 /**
  * 从封面图片提取主色调。
  *
- * # 返回
- * `rgb(r g b)` 形式的 CSS 颜色；图片加载失败、无法创建 canvas 上下文
- * 或没有合格像素时返回 `undefined`，由调用方决定回退色。
+ * @param source 封面图片地址；空串时直接返回 `undefined`，避免触发无效请求。
+ * @returns `rgb(r g b)` 形式的 CSS 颜色；加载失败、无上下文或无合格像素时返回 `undefined`。
  */
 export async function extractDominantColor(
   source: string,
 ): Promise<string | undefined> {
+  if (!source.trim()) return undefined;
   const image = await loadImage(source);
   if (!image) return undefined;
 

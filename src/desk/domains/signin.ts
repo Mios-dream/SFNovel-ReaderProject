@@ -1,6 +1,17 @@
+/**
+ * 每日签到与连签奖励状态域。
+ *
+ * 自动签到开关的真相在设置域；本域负责签到概览、手工补签、领奖及开启自动签到后的
+ * 短轮询。弹窗关闭、关闭开关或账号切换时统一作废在途请求与轮询定时器。
+ */
 import { invoke } from "@tauri-apps/api/core";
-import { computed, ref } from "vue";
-import type { SigninNotice, SigninOverview, SigninReward } from "../../types";
+import { computed, onBeforeUnmount, ref, watch, type Ref } from "vue";
+import type {
+  AuthStatus,
+  SigninNotice,
+  SigninOverview,
+  SigninReward,
+} from "../../types";
 import {
   beijingToday,
   calendarDateKey,
@@ -11,7 +22,10 @@ import { nativeErrorMessage } from "../../utils/native";
 import type { Notify } from "../../composables/useToast";
 import type { SettingsDesk } from "./settings";
 
+const DEFAULT_PLACEHOLDER_USER = "已登录 SF 账号";
+
 type SigninDeskOptions = {
+  auth: Ref<AuthStatus>;
   settings: SettingsDesk;
   notify: Notify;
 };
@@ -23,7 +37,11 @@ type SigninDeskOptions = {
  * `settings.setAutoSignin`，不另存一份布尔值，否则两个弹窗会各显示一个答案。
  * 后台权限同样只在设置域维护，这里只读它的结论。
  */
-export function createSigninDesk({ settings, notify }: SigninDeskOptions) {
+export function createSigninDesk({
+  auth,
+  settings,
+  notify,
+}: SigninDeskOptions) {
   const overview = ref<SigninOverview>();
   const today = ref<CalendarDate>(beijingToday());
   const loading = ref(false);
@@ -32,8 +50,33 @@ export function createSigninDesk({ settings, notify }: SigninDeskOptions) {
   const autoSigninSaving = ref(false);
   const notice = ref<SigninNotice>();
 
-  /** 请求代次：关闭弹窗后旧请求的结果不再回填。 */
+  /** 请求代次：关闭弹窗或切号后旧请求的结果不再回填。 */
   let generation = 0;
+  /** 后台试签轮询代次与可取消定时器，避免弹窗关闭或切开关后继续轮询。 */
+  let pollGeneration = 0;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let cancelPollWait: (() => void) | undefined;
+
+  function cancelAutoSigninPoll() {
+    pollGeneration += 1;
+    if (pollTimer !== undefined) {
+      clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+    cancelPollWait?.();
+    cancelPollWait = undefined;
+  }
+
+  function waitPollDelay(ms: number) {
+    return new Promise<void>((resolve) => {
+      cancelPollWait = resolve;
+      pollTimer = setTimeout(() => {
+        pollTimer = undefined;
+        cancelPollWait = undefined;
+        resolve();
+      }, ms);
+    });
+  }
 
   const autoSigninEnabled = computed(
     () => settings.settings.value.signin.autoSigninEnabled,
@@ -47,7 +90,9 @@ export function createSigninDesk({ settings, notify }: SigninDeskOptions) {
    */
   const backgroundPermissionMissing = computed(() => {
     const value = settings.backgroundPermissions.value;
-    return Boolean(value && (!value.notifications || !value.batteryOptimizations));
+    return Boolean(
+      value && (!value.notifications || !value.batteryOptimizations),
+    );
   });
 
   /** 签到页展示的一行结论；不是当天的记录带上日期，避免误读。 */
@@ -67,6 +112,7 @@ export function createSigninDesk({ settings, notify }: SigninDeskOptions) {
     return reward.status === 0 && !reward.isFinish && reward.configId > 0;
   }
 
+  /** 拉取最新签到概览；被新请求或关闭弹窗作废时直接放弃写入。 */
   async function refresh() {
     const request = ++generation;
     today.value = beijingToday();
@@ -84,11 +130,13 @@ export function createSigninDesk({ settings, notify }: SigninDeskOptions) {
 
   /** 读取最近一次自动签到结果，供签到页展示；不消费启动提示。 */
   async function loadNotice() {
+    const request = generation;
     try {
-      notice.value =
+      const value =
         (await invoke<SigninNotice | null>("signin_notice", {
           consume: false,
         })) ?? undefined;
+      if (request === generation) notice.value = value;
     } catch {
       // 提示属于附加信息，读取失败不打扰用户。
     }
@@ -107,6 +155,7 @@ export function createSigninDesk({ settings, notify }: SigninDeskOptions) {
     }
   }
 
+  /** 提交今日手动签到并刷新签到概览与状态文案。 */
   async function submit() {
     if (signing.value || loading.value) return;
     const date = calendarDateKey(today.value);
@@ -124,6 +173,7 @@ export function createSigninDesk({ settings, notify }: SigninDeskOptions) {
     }
   }
 
+  /** 领取单条可领取的连签奖励。 */
   async function claim(reward: SigninReward) {
     if (!canClaim(reward) || claimingConfigId.value !== undefined) return;
     claimingConfigId.value = reward.configId;
@@ -142,14 +192,20 @@ export function createSigninDesk({ settings, notify }: SigninDeskOptions) {
    * 等一次后台试签的结果。
    *
    * 打开开关后后端立刻试签，但要等网络往返与落盘，命令返回时结果还没写。
-   * 这里只轮询本地记录（廉价），拿到当天成功记录后再刷新一次签到状态。
+   * 这里以可取消定时器轮询本地记录，拿到当天成功记录后再刷新一次签到状态；
+   * 弹窗关闭、关闭开关或再次开启时会立即中止旧轮询。
    */
   async function awaitAutoSigninResult() {
+    cancelAutoSigninPoll();
+    const currentPoll = pollGeneration;
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await waitPollDelay(1_000);
+      if (currentPoll !== pollGeneration) return;
       await loadNotice();
+      if (currentPoll !== pollGeneration) return;
       if (notice.value?.success && isToday(notice.value.day)) break;
     }
+    if (currentPoll !== pollGeneration) return;
     await refresh();
   }
 
@@ -165,6 +221,7 @@ export function createSigninDesk({ settings, notify }: SigninDeskOptions) {
         "success",
       );
       if (next) void awaitAutoSigninResult();
+      else cancelAutoSigninPoll();
     } catch (error) {
       notify(nativeErrorMessage(error, "更新自动签到设置失败"), "error");
     } finally {
@@ -172,22 +229,47 @@ export function createSigninDesk({ settings, notify }: SigninDeskOptions) {
     }
   }
 
-  /** 打开弹窗：先确保设置已加载（自动签到开关的真相），再读取签到状态。 */
+  /** 打开弹窗：先确保设置已加载，核对代数未关闭后再读取签到状态。 */
   async function open() {
+    const request = ++generation;
     await Promise.all([
       settings.ensureSettings().catch((error) => {
-        notify(nativeErrorMessage(error, "读取自动签到设置失败"), "error");
+        if (request === generation) {
+          notify(nativeErrorMessage(error, "读取自动签到设置失败"), "error");
+        }
       }),
       settings.loadBackgroundPermissions(),
     ]);
+    if (request !== generation) return;
     await Promise.all([refresh(), loadNotice()]);
   }
 
-  /** 关闭弹窗：作废进行中的请求，下次打开重新读取。 */
+  /** 关闭弹窗：作废进行中的请求与试签轮询，下次打开重新读取。 */
   function dismiss() {
+    cancelAutoSigninPoll();
     generation += 1;
     loading.value = false;
   }
+
+  watch(
+    [() => auth.value.appAuthenticated, () => auth.value.userName],
+    ([appAuthenticated, userName], [previousApp, previousUser]) => {
+      const authChanged = appAuthenticated !== previousApp;
+      const switchedUser =
+        Boolean(previousUser) &&
+        Boolean(userName) &&
+        previousUser !== DEFAULT_PLACEHOLDER_USER &&
+        userName !== previousUser;
+      if (!authChanged && !switchedUser) return;
+      cancelAutoSigninPoll();
+      generation += 1;
+      loading.value = false;
+      overview.value = undefined;
+      notice.value = undefined;
+    },
+  );
+
+  onBeforeUnmount(cancelAutoSigninPoll);
 
   return {
     overview,

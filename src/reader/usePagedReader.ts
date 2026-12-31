@@ -22,7 +22,9 @@ export interface PagedLayoutOptions {
   atEnd?: boolean;
   /** 定位到指定页码（用于恢复阅读进度）。 */
   pageIndex?: number;
-  /** 尽量保持当前页索引（用于尺寸变化）。 */
+  /** 按相对比例定位（0 ~ 1，用于滚动/翻页切换）。 */
+  progressRatio?: number;
+  /** 尽量保持当前相对阅读位置（用于尺寸、字号或行距变化）。 */
   preservePosition?: boolean;
   /** 复用边界滑动时已显示的相邻章节位图，避免切换瞬间闪动。 */
   adopt?: "previous" | "next";
@@ -52,7 +54,12 @@ export interface UsePagedReaderOptions {
 
 /**
  * 创建分页阅读器控制器。
- * @returns 响应式页码、总页数，以及重新布局/翻页方法。
+ *
+ * 负责管理 {@link PagedEngine} 生命周期、防抖尺寸监听与跨章预渲染；
+ * 当画布尺寸尚未就绪时暂存布局参数并在尺寸有效后自动重放。
+ *
+ * @param options 画布引用、内容读取器与翻页事件回调。
+ * @returns 响应式页码、总页数，以及重新布局、翻页与取消跨章提交方法。
  */
 export function usePagedReader(options: UsePagedReaderOptions) {
   const pageIndex = ref(0);
@@ -62,6 +69,8 @@ export function usePagedReader(options: UsePagedReaderOptions) {
   let resizeTimer: number | undefined;
   let lastWidth = 0;
   let lastHeight = 0;
+  /** 画布尺寸过小时暂存的布局参数，待 ResizeObserver 上报有效尺寸后补做。 */
+  let pendingLayout: PagedLayoutOptions | undefined;
   /** 预渲染版本号，用于丢弃过期的相邻章节位图。 */
   let previewToken = 0;
 
@@ -90,11 +99,18 @@ export function usePagedReader(options: UsePagedReaderOptions) {
   /** 依据 canvas 实际尺寸执行分页布局。 */
   async function applyLayout(opts: PagedLayoutOptions = {}): Promise<void> {
     const canvas = options.canvas.value;
-    if (!canvas || !canvas.parentElement) return;
+    if (!canvas || !canvas.parentElement) {
+      pendingLayout = opts;
+      return;
+    }
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
-    // 尺寸过小时跳过，等待 ResizeObserver 在可用后再布局。
-    if (width < 120 || height < 160) return;
+    // 尺寸过小时暂存布局参数，等待 ResizeObserver 在尺寸有效后再重放。
+    if (width < 120 || height < 160) {
+      pendingLayout = opts;
+      return;
+    }
+    pendingLayout = undefined;
     lastWidth = width;
     lastHeight = height;
     const layoutToken = ++previewToken;
@@ -114,6 +130,7 @@ export function usePagedReader(options: UsePagedReaderOptions) {
     await engine.setContent(options.parts(), options.title(), {
       atEnd: opts.atEnd,
       pageIndex: opts.pageIndex,
+      progressRatio: opts.progressRatio,
       preservePosition: opts.preservePosition,
       adopt: opts.adopt,
     });
@@ -122,7 +139,12 @@ export function usePagedReader(options: UsePagedReaderOptions) {
     void preparePreviews();
   }
 
-  /** 尺寸变化时防抖重排，并过滤地址栏收放带来的小幅高度抖动。 */
+  /**
+   * 尺寸变化时防抖重排。
+   *
+   * 移动端地址栏收放带来的小幅（<120px）高度抖动仅在触控/窄屏视口过滤，
+   * 桌面端窗口纵向拖拽会及时重排以避免画布拉伸。
+   */
   function scheduleResize(): void {
     window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => {
@@ -130,7 +152,23 @@ export function usePagedReader(options: UsePagedReaderOptions) {
       if (!canvas) return;
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
-      if (width === lastWidth && Math.abs(height - lastHeight) < 120) return;
+      if (width < 120 || height < 160) return;
+      if (pendingLayout) {
+        const opts = pendingLayout;
+        pendingLayout = undefined;
+        void applyLayout(opts);
+        return;
+      }
+      const isTouchViewport =
+        window.matchMedia("(pointer: coarse)").matches ||
+        window.innerWidth <= 760;
+      if (
+        width === lastWidth &&
+        (height === lastHeight ||
+          (isTouchViewport && Math.abs(height - lastHeight) < 120))
+      ) {
+        return;
+      }
       void applyLayout({ preservePosition: true });
     }, 160);
   }
@@ -149,6 +187,9 @@ export function usePagedReader(options: UsePagedReaderOptions) {
     window.clearTimeout(resizeTimer);
     resizeObserver?.disconnect();
     resizeObserver = undefined;
+    pendingLayout = undefined;
+    lastWidth = 0;
+    lastHeight = 0;
     previewToken += 1;
     engine?.destroy();
     engine = undefined;
@@ -170,6 +211,8 @@ export function usePagedReader(options: UsePagedReaderOptions) {
     pageCount,
     /** 重新分页布局。 */
     relayout: (opts?: PagedLayoutOptions) => applyLayout(opts),
+    /** 取消跨章提交状态并回弹到当前章节边界页。 */
+    cancelCommit: () => engine?.cancelCommit(),
     goNext: () => engine?.goNext(),
     goPrev: () => engine?.goPrev(),
   };

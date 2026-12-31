@@ -20,7 +20,7 @@ type DeskLifecycleOptions = {
 /**
  * 应用级副作用。
  *
- * 启动初始化、返回事件接管、禁止复制、回到前台刷新书库都跨越几乎所有域，属于
+ * 启动初始化、返回事件接管、回到前台刷新书库都跨越几乎所有域，属于
  * 「应用装配」而非某个页面流程，因此不放进 `workspace`——后者只回答页面之间
  * 怎么走。
  *
@@ -48,10 +48,6 @@ export function registerDeskLifecycle({
   function handleEscape(event: KeyboardEvent) {
     if (event.key !== "Escape") return;
     if (dismissTopLayer()) event.preventDefault();
-  }
-
-  function blockCopy(event: ClipboardEvent) {
-    event.preventDefault();
   }
 
   /** 从系统文件管理器返回时书库可能已变化。 */
@@ -92,7 +88,6 @@ export function registerDeskLifecycle({
       .catch(() => {
         // 设置读取失败不阻塞启动。
       });
-    document.addEventListener("copy", blockCopy);
     document.addEventListener("keydown", handleEscape);
     document.addEventListener(
       "visibilitychange",
@@ -104,7 +99,6 @@ export function registerDeskLifecycle({
   onBeforeUnmount(() => {
     disposed = true;
     void stopBackListener?.unregister();
-    document.removeEventListener("copy", blockCopy);
     document.removeEventListener("keydown", handleEscape);
     document.removeEventListener(
       "visibilitychange",

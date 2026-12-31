@@ -100,22 +100,24 @@ export type BookCommentReplyPage = {
   hasMore: boolean;
 };
 
+/** 下载任务状态快照，与后端 `DownloadJob` 序列化结构一致。 */
 export type Job = {
   id: string;
   title: string;
   /** 后端 `MediaKind` 的序列化名：文字是 `text`，不是 `MediaType` 的 `novel`。 */
   kind: "text" | "audio" | "comic";
-  status: "queued" | "downloading" | "paused" | "done" | "error" | "cancelled";
+  status: "queued" | "downloading" | "paused" | "done" | "error";
   progress: number;
   message: string;
   file?: string;
   novelId?: number;
 };
 
+/** 在线有声或漫画目录中的单条章节摘要；漫画章节不含分卷字段。 */
 export type Chapter = {
   id: number;
   title: string;
-  volume: string;
+  volume?: string;
   needFireMoney?: number;
   originNeedFireMoney?: number;
   isVip?: boolean;
@@ -158,13 +160,10 @@ export type ChapterVolume = {
   }>;
 };
 
+/** 本地书库列表中的单本作品摘要，与后端 `LibraryEntry` 一致。 */
 export type Book = {
   name: string;
   author?: string;
-  novelId?: number;
-  href?: string;
-  audioHref?: string;
-  epubHref?: string;
   cover?: string;
   updatedAt: string;
   formats: { text: boolean; audio: boolean; comic: boolean };
@@ -241,13 +240,13 @@ export type OnlineAudioTrack = {
   url: string;
 };
 
+/** 当前登录会话状态，与后端 `AuthStatus` 一致。 */
 export type AuthStatus = {
   authenticated: boolean;
   appAuthenticated: boolean;
   webAuthenticated: boolean;
   userName?: string;
 };
-export type BrowserLoginStatus = AuthStatus & { waiting?: boolean };
 /** 登录凭据归属的会话；两种 Cookie 不能互换。 */
 export type CredentialKind = "app" | "web";
 
@@ -267,11 +266,6 @@ export type UserProfile = {
   monthlyTicket: number | null;
   vipLevel: number;
   vipName: string;
-};
-export type SigninDay = {
-  year: number;
-  month: number;
-  day: number;
 };
 export type SigninPrize = {
   name: string;

@@ -39,7 +39,7 @@ export function useDeskProvider() {
 
   const auth = createAuthDesk(notify);
   const settings = createSettingsDesk(notify);
-  const signin = createSigninDesk({ settings, notify });
+  const signin = createSigninDesk({ auth: auth.auth, settings, notify });
   const updater = createUpdaterDesk({
     notify,
     closeSettings: () => {
@@ -71,7 +71,7 @@ export function useDeskProvider() {
   const remote = createRemoteDesk({
     auth: auth.auth,
     notify,
-    refreshBookshelf: bookshelf.refreshBookshelf,
+    syncBookshelf: bookshelf.applyBookshelf,
     resetOnlineSession: online.resetOnlineReadingSession,
   });
   const picker = createPickerDesk({

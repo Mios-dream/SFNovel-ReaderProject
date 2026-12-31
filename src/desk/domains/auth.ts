@@ -15,18 +15,24 @@ import {
 import type { Notify } from "../../composables/useToast";
 
 const ACCOUNT_PROFILE_CACHE_MS = 5 * 60 * 1000;
+const isAndroid = /Android/i.test(navigator.userAgent);
 
 /**
  * 写入系统剪贴板。
  *
- * WebView 的异步剪贴板在部分 Android 版本不可用，失败时交给原生实现。
+ * Android 上优先调用原生剪贴板接口以避开 WebView 剪贴板权限限制，失败时回退浏览器接口；
+ * 桌面端直接使用浏览器异步剪贴板。
  */
 async function writeClipboard(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    await invoke("copy_to_clipboard", { text });
+  if (isAndroid) {
+    try {
+      await invoke("copy_to_clipboard", { text });
+      return;
+    } catch {
+      // 原生剪贴板不可用时回退浏览器接口。
+    }
   }
+  await navigator.clipboard.writeText(text);
 }
 
 export function createAuthDesk(notify: Notify) {
@@ -47,12 +53,17 @@ export function createAuthDesk(notify: Notify) {
   let accountProfileRequest: Promise<boolean> | undefined;
   let accountProfileRequestId = 0;
 
+  /** 清空账户资料缓存并作废在途资料请求，防止登出或切号后旧资料回填。 */
   function clearAccountProfileCache() {
+    accountProfileRequestId += 1;
+    accountProfileRequest = undefined;
+    accountProfileLoading.value = false;
     accountProfile.value = undefined;
     accountProfileError.value = "";
     accountProfileLoadedAt = 0;
   }
 
+  /** 向后端同步当前登录状态快照。 */
   async function refreshAuthStatus() {
     try {
       auth.value = await invoke<AuthStatus>("auth_status");
@@ -61,6 +72,12 @@ export function createAuthDesk(notify: Notify) {
     }
   }
 
+  /**
+   * 读取当前登录账号的详细资料，默认复用 5 分钟进程内缓存。
+   *
+   * @param force 为 `true` 时绕过缓存并强制发起新请求。
+   * @returns 当前请求成功落地资料时返回 `true`，失败或已被新操作作废时返回 `false`。
+   */
   async function loadAccountProfile(force = false) {
     if (!auth.value.authenticated) {
       clearAccountProfileCache();
@@ -82,7 +99,7 @@ export function createAuthDesk(notify: Notify) {
         const profile = await invoke<UserProfile>("get_account_profile", {
           force,
         });
-        if (requestId !== accountProfileRequestId) return true;
+        if (requestId !== accountProfileRequestId) return false;
         accountProfile.value = profile;
         accountProfileLoadedAt = Date.now();
         auth.value = { ...auth.value, userName: profile.nickName };
@@ -110,14 +127,22 @@ export function createAuthDesk(notify: Notify) {
     }
   }
 
+  /** 使用账号密码建立 App 会话并刷新账户资料；登录或登出进行中忽略重入。 */
   async function login(username: string, password: string) {
+    if (loginBusy.value) return;
     loginBusy.value = true;
     try {
       auth.value = await invoke<AuthStatus>("login_with_password", {
         username,
         password,
       });
-      await loadAccountProfile(true);
+      if (!(await loadAccountProfile(true))) {
+        notify(
+          accountProfileError.value || "App 登录已建立，但读取账户资料失败",
+          "warning",
+        );
+        return;
+      }
       notify("App 登录已连接");
     } catch (error) {
       notify(nativeErrorMessage(error, "SF 账号密码登录失败"), "error");
@@ -136,6 +161,7 @@ export function createAuthDesk(notify: Notify) {
    * App 凭据，停在原页签只会看到「未连接」。
    */
   async function loginWithCookie(payload: string) {
+    if (loginBusy.value) return;
     const { cookie, deviceId } = parseLoginCredentials(payload);
     if (!cookie) {
       notify("请粘贴导出的登录凭据 JSON");
@@ -205,12 +231,14 @@ export function createAuthDesk(notify: Notify) {
     }
   }
 
+  /** 拉起官方网页登录窗口并校验登录结果；登录或登出进行中忽略重入。 */
   async function browserLogin() {
+    if (loginBusy.value) return;
     loginBusy.value = true;
     try {
       await invoke<void>("start_official_login");
       const result = await invoke<AuthStatus>("auth_status");
-      if (!result.authenticated) {
+      if (!result.webAuthenticated) {
         notify("未检测到官方登录会话");
         return;
       }
@@ -227,7 +255,10 @@ export function createAuthDesk(notify: Notify) {
     }
   }
 
+  /** 退出全部本地会话并作废所有在途资料请求。 */
   async function logout() {
+    if (loginBusy.value) return;
+    loginBusy.value = true;
     try {
       await invoke<void>("logout");
       auth.value = {
@@ -240,40 +271,51 @@ export function createAuthDesk(notify: Notify) {
       credentialsOpen.value = false;
       clearAccountProfileCache();
       notify("已清除本地登录会话");
-    } catch {
-      notify("退出登录失败", "error");
+    } catch (error) {
+      notify(nativeErrorMessage(error, "退出登录失败"), "error");
+    } finally {
+      loginBusy.value = false;
     }
   }
 
+  /** 仅退出 App 会话；若网站会话仍在线则重新加载账户资料。 */
   async function logoutApp() {
+    if (loginBusy.value) return;
+    loginBusy.value = true;
     try {
       auth.value = await invoke<AuthStatus>("logout_app_session");
       signinOpen.value = false;
+      clearAccountProfileCache();
       if (auth.value.authenticated) {
         await loadAccountProfile(true);
       } else {
-        clearAccountProfileCache();
         accountOpen.value = false;
-        signinOpen.value = false;
       }
       notify("App 登录已退出，网站登录不受影响");
     } catch (error) {
       notify(nativeErrorMessage(error, "退出 App 登录失败"), "error");
+    } finally {
+      loginBusy.value = false;
     }
   }
 
+  /** 仅退出网站会话；若 App 会话仍在线则重新加载账户资料。 */
   async function logoutWeb() {
+    if (loginBusy.value) return;
+    loginBusy.value = true;
     try {
       auth.value = await invoke<AuthStatus>("logout_web_session");
+      clearAccountProfileCache();
       if (auth.value.authenticated) {
         await loadAccountProfile(true);
       } else {
-        clearAccountProfileCache();
         accountOpen.value = false;
       }
       notify("网站登录已退出，App 登录不受影响");
     } catch (error) {
       notify(nativeErrorMessage(error, "退出网站登录失败"), "error");
+    } finally {
+      loginBusy.value = false;
     }
   }
 

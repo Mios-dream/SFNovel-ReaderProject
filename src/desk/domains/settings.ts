@@ -1,3 +1,9 @@
+/**
+ * 应用设置、正文恢复字典与 Android 后台权限状态域。
+ *
+ * 通过单调代数保护设置读取与保存，避免打开弹窗时慢返回的 `loadSettings`
+ * 覆写较新的 `persist` 结果；保存与字典更新均内置防重入守卫。
+ */
 import { invoke } from "@tauri-apps/api/core";
 import { ref } from "vue";
 import type { AppSettings, BackgroundPermissions } from "../../types";
@@ -11,12 +17,13 @@ export type BackgroundPending = "battery" | "notification" | null;
 const isAndroid = /Android/i.test(navigator.userAgent);
 
 /**
- * 后端返回设置之前的占位值。
+ * 构造一份完整的应用默认设置。
  *
- * 只用于首帧渲染，任何写入都以后端回传的完整对象为准；因此这里不维护「用户
- * 已修改」的中间态，避免出现第二份真相。
+ * 供状态域首帧初始化与设置弹窗重置草稿共用，保证前后端默认值只有一份定义。
+ *
+ * @returns 新的默认 `AppSettings` 对象。
  */
-function defaultSettings(): AppSettings {
+export function createDefaultSettings(): AppSettings {
   return {
     download: {
       requestIntervalMs: 500,
@@ -42,9 +49,10 @@ function defaultSettings(): AppSettings {
   };
 }
 
+/** 创建应用设置域上下文。 */
 export function createSettingsDesk(notify: Notify) {
   const settingsOpen = ref(false);
-  const settings = ref<AppSettings>(defaultSettings());
+  const settings = ref<AppSettings>(createDefaultSettings());
   const settingsSaving = ref(false);
   const contentDictionarySize = ref(0);
   const contentDictionaryUpdating = ref(false);
@@ -56,12 +64,18 @@ export function createSettingsDesk(notify: Notify) {
 
   /** 是否已经向后端读取过；避免重复请求，也让其他域可以按需等待。 */
   let loaded = false;
+  /** 设置读写代数：防止旧读取请求晚到时回滚已提交的新设置。 */
+  let settingsGeneration = 0;
 
+  /** 向后端读取完整设置；若期间已有更新的读写发生则不覆写当前值。 */
   async function loadSettings() {
+    const generation = ++settingsGeneration;
     const value = await invoke<AppSettings>("get_settings");
-    settings.value = value;
-    loaded = true;
-    return value;
+    if (generation === settingsGeneration) {
+      settings.value = value;
+      loaded = true;
+    }
+    return settings.value;
   }
 
   /** 供其他域按需取用：未加载时先读取，已加载时直接返回当前值。 */
@@ -72,14 +86,18 @@ export function createSettingsDesk(notify: Notify) {
 
   /** 写回后端并同步本地副本；调用方负责错误提示与后续动作。 */
   async function persist(value: AppSettings) {
+    const generation = ++settingsGeneration;
     const saved = await invoke<AppSettings>("save_settings", {
       settings: value,
     });
-    settings.value = saved;
-    loaded = true;
+    if (generation === settingsGeneration) {
+      settings.value = saved;
+      loaded = true;
+    }
     return saved;
   }
 
+  /** 打开设置弹窗并刷新设置、后台权限与正文恢复字典条目数。 */
   async function openSettings() {
     settingsOpen.value = true;
     try {
@@ -109,12 +127,13 @@ export function createSettingsDesk(notify: Notify) {
   }
 
   /**
-   * 打开本应用的系统详情页。
+   * 打开本应用的系统详情页（仅 Android 有效）。
    *
    * 厂商的自启动开关没有通用 Intent，位置也因厂商而异（vivo/小米/OPPO 在「权限」里，
    * 华为叫「应用启动管理」），所以只跳详情页并提示用户自己找这个开关。
    */
   async function openAppSettings() {
+    if (!isAndroid) return;
     try {
       await invoke("open_app_settings");
       notify("请在应用详情页找到「自启动」并开启", "info");
@@ -123,13 +142,16 @@ export function createSettingsDesk(notify: Notify) {
     }
   }
 
-  /** 申请加入电池优化白名单；结果由系统弹窗决定，返回后再读一次状态。 */
+  /** 申请加入电池优化白名单（仅 Android 有效）；结果由系统弹窗决定，返回后再读一次状态。 */
   async function requestBatteryOptimization() {
-    if (backgroundPending.value) return;
+    if (!isAndroid || backgroundPending.value) return;
     backgroundPending.value = "battery";
     try {
-      const granted = await invoke<boolean>("request_ignore_battery_optimizations");
-      if (!granted) notify("未加入电池优化白名单，后台签到可能被系统中断", "info");
+      const granted = await invoke<boolean>(
+        "request_ignore_battery_optimizations",
+      );
+      if (!granted)
+        notify("未加入电池优化白名单，后台签到可能被系统中断", "info");
     } catch (error) {
       notify(nativeErrorMessage(error, "无法申请电池优化白名单"), "error");
     } finally {
@@ -139,7 +161,7 @@ export function createSettingsDesk(notify: Notify) {
   }
 
   /**
-   * 请求通知权限。
+   * 请求通知权限（仅 Android 有效）。
    *
    * Android 13 起弹系统授权框，更早的版本由原生侧打开系统通知页，两者都要等用户
    * 操作完才返回。用户拒绝只影响提醒、不阻断自动签到，所以这里不抛错。
@@ -160,7 +182,9 @@ export function createSettingsDesk(notify: Notify) {
     }
   }
 
+  /** 按章节编号更新正文恢复字典；更新进行中忽略重入。 */
   async function updateContentDictionary(chapterId: number) {
+    if (contentDictionaryUpdating.value) return;
     if (!Number.isInteger(chapterId) || chapterId <= 0) {
       notify("请输入有效的章节编号");
       return;
@@ -181,7 +205,9 @@ export function createSettingsDesk(notify: Notify) {
     }
   }
 
+  /** 保存用户提交的完整设置；保存进行中忽略重入。 */
   async function saveSettings(value: AppSettings) {
+    if (settingsSaving.value) return;
     settingsSaving.value = true;
     try {
       const saved = await persist(value);

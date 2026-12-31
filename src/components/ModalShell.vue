@@ -19,12 +19,19 @@ const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
- * 已挂载的 DOM 层，末位是最上层。
+ * 已挂载的 DOM 层记录，末位是最上层。
  *
- * 只服务滚动锁计数与焦点环绕；返回层级由 `desk/backLayers` 的栈负责，后者按
- * `open` 变化立即出入栈，不等这里的进出场动画。
+ * 除滚动锁计数与焦点环绕外，还保存每层关闭后的返回焦点，以便在弹窗切换时将
+ * 返回焦点转交给上层弹窗，避免退场弹窗把焦点抢回背景触发按钮。
  */
-const domLayers: HTMLElement[] = [];
+type ModalLayerEntry = {
+  element: HTMLElement;
+  restoreFocus: HTMLElement | null;
+};
+
+const domLayers: ModalLayerEntry[] = [];
+/** 递增打开序号，确保后打开的弹窗始终高于先打开的弹窗（即使 Teleport 顺序靠前）。 */
+let nextLayerOrder = 0;
 
 function syncPageLock() {
   document.documentElement.classList.toggle(
@@ -90,9 +97,10 @@ useBackLayer(
 );
 
 const root = ref<HTMLElement | null>(null);
+/** 当前弹窗的动态层级，打开或未退场前重开时递增，压过页面内既有弹窗。 */
+const layerZIndex = ref(100);
 /** 当前已挂到层栈上的元素，退场阶段仍需能摘掉监听。 */
 let attached: HTMLElement | null = null;
-let restoreFocus: HTMLElement | null = null;
 let downOnBackdrop = false;
 let downX = 0;
 let downY = 0;
@@ -122,7 +130,7 @@ function onClick(event: MouseEvent) {
 /** Esc 由应用级返回入口统一处理；这里只负责最上层的焦点环绕。 */
 function onKeydown(event: KeyboardEvent) {
   const element = root.value;
-  if (!element || domLayers[domLayers.length - 1] !== element) return;
+  if (!element || domLayers[domLayers.length - 1]?.element !== element) return;
   if (event.key !== "Tab") return;
   const items = Array.from(
     element.querySelectorAll<HTMLElement>(FOCUSABLE),
@@ -146,15 +154,32 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+/**
+ * 将弹窗层挂入全局层栈并接管滚轮、触摸与焦点环绕。
+ *
+ * 若退场尚未结束就再次打开，会将该层移到栈顶并重新获取焦点。
+ *
+ * @param element 当前弹窗根节点。
+ */
 function attach(element: HTMLElement) {
-  if (attached === element) return;
+  if (attached === element) {
+    const existingIndex = domLayers.findIndex(
+      (item) => item.element === element,
+    );
+    if (existingIndex >= 0 && existingIndex < domLayers.length - 1) {
+      const [entry] = domLayers.splice(existingIndex, 1);
+      domLayers.push(entry);
+    }
+    element.focus({ preventScroll: true });
+    return;
+  }
   detach();
   attached = element;
-  restoreFocus =
+  const restoreFocus =
     document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
-  domLayers.push(element);
+  domLayers.push({ element, restoreFocus });
   syncPageLock();
   element.addEventListener("wheel", onWheel, { passive: false });
   element.addEventListener("touchmove", onTouchMove, { passive: false });
@@ -162,6 +187,12 @@ function attach(element: HTMLElement) {
   element.focus({ preventScroll: true });
 }
 
+/**
+ * 从全局层栈移除当前弹窗，并在合适的时机恢复焦点。
+ *
+ * 弹窗间切换（旧弹窗退场期间新弹窗已打开）时，把旧弹窗记录的返回焦点转交给
+ * 新弹窗，避免旧弹窗退场结束后把焦点抢回背景触发按钮。
+ */
 function detach() {
   const element = attached;
   if (!element) return;
@@ -169,11 +200,32 @@ function detach() {
   document.removeEventListener("keydown", onKeydown, true);
   element.removeEventListener("wheel", onWheel);
   element.removeEventListener("touchmove", onTouchMove);
-  const index = domLayers.indexOf(element);
-  if (index >= 0) domLayers.splice(index, 1);
+  const index = domLayers.findIndex((item) => item.element === element);
+  const wasTop = index === domLayers.length - 1;
+  const entry = index >= 0 ? domLayers.splice(index, 1)[0] : undefined;
+  const fallbackFocus = entry?.restoreFocus ?? null;
+  for (const layer of domLayers) {
+    if (
+      layer.restoreFocus &&
+      (element === layer.restoreFocus || element.contains(layer.restoreFocus))
+    ) {
+      layer.restoreFocus = fallbackFocus;
+    }
+  }
   syncPageLock();
-  if (restoreFocus?.isConnected) restoreFocus.focus({ preventScroll: true });
-  restoreFocus = null;
+  if (domLayers.length === 0) {
+    nextLayerOrder = 0;
+    if (fallbackFocus?.isConnected) {
+      fallbackFocus.focus({ preventScroll: true });
+    }
+  } else if (wasTop) {
+    const top = domLayers[domLayers.length - 1];
+    if (fallbackFocus?.isConnected && top.element.contains(fallbackFocus)) {
+      fallbackFocus.focus({ preventScroll: true });
+    } else if (top.element.isConnected) {
+      top.element.focus({ preventScroll: true });
+    }
+  }
 }
 
 /** 退场动画结束后才真正解除滚动锁与焦点限制。 */
@@ -185,8 +237,10 @@ watch(
   () => props.open,
   async (open) => {
     if (!open) return;
+    layerZIndex.value = 100 + ++nextLayerOrder;
     await nextTick();
-    if (root.value) attach(root.value);
+    if (!props.open || !root.value) return;
+    attach(root.value);
   },
   { immediate: true, flush: "post" },
 );
@@ -202,6 +256,7 @@ onBeforeUnmount(detach);
         ref="root"
         class="modal-shell"
         :class="`modal-shell--${align}`"
+        :style="{ zIndex: layerZIndex }"
         :data-theme="theme"
         data-modal-layer
         tabindex="-1"
@@ -289,19 +344,19 @@ onBeforeUnmount(detach);
  * 5%~13% 的帧，只留透明度则零丢帧（dpr 3、336×520 面板、120Hz）。
  */
 .modal-shell-enter-active {
-  animation: modal-scrim-in 200ms cubic-bezier(0.22, 0.68, 0.24, 1);
+  animation: modal-scrim-in 250ms cubic-bezier(0.22, 0.68, 0.24, 1);
   will-change: opacity;
 }
 .modal-shell-leave-active {
-  animation: modal-scrim-out 180ms cubic-bezier(0.4, 0, 1, 1);
+  animation: modal-scrim-out 200ms cubic-bezier(0.4, 0, 1, 1);
   will-change: opacity;
 }
 .modal-shell-enter-active :deep(> *) {
-  animation: modal-panel-in 260ms cubic-bezier(0.22, 0.72, 0.18, 1);
+  animation: modal-panel-in 250ms cubic-bezier(0.22, 0.72, 0.18, 1);
   will-change: transform, opacity;
 }
 .modal-shell-leave-active :deep(> *) {
-  animation: modal-panel-out 180ms cubic-bezier(0.4, 0, 1, 1);
+  animation: modal-panel-out 200ms cubic-bezier(0.4, 0, 1, 1);
   will-change: transform, opacity;
 }
 /* 入场方向由落点决定，其余表现一致。
@@ -359,9 +414,12 @@ onBeforeUnmount(detach);
   }
 }
 @media (max-width: 760px) {
-  .modal-shell--page.modal-shell-enter-active,
+  /* 使用等长占位动画，避免 Vue Transition 按 0ms 提前中止子面板水平滑入/滑出。 */
+  .modal-shell--page.modal-shell-enter-active {
+    animation: modal-page-hold 250ms linear;
+  }
   .modal-shell--page.modal-shell-leave-active {
-    animation: none;
+    animation: modal-page-hold 200ms linear;
   }
   .modal-shell.modal-shell--page.modal-shell-enter-active :deep(> *),
   .modal-shell.modal-shell--page.modal-shell-enter-active :deep(> .glass) {
@@ -398,13 +456,23 @@ onBeforeUnmount(detach);
 }
 
 @keyframes modal-scrim-in {
-  from {
+  0% {
     opacity: 0;
+  }
+  78%,
+  100% {
+    opacity: 1;
   }
 }
 @keyframes modal-scrim-out {
   to {
     opacity: 0;
+  }
+}
+@keyframes modal-page-hold {
+  from,
+  to {
+    opacity: 1;
   }
 }
 @keyframes modal-panel-in {

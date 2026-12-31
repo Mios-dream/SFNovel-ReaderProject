@@ -1,7 +1,11 @@
 <script setup lang="ts">
+/**
+ * 评论/书评卡片：展示单条评论摘要、作者头像与互动计数，可选支持点击打开详情。
+ */
 import { computed, ref, watch } from "vue";
 import { ChevronRight, Heart, MessageCircle } from "@lucide/vue";
 import type { BookComment } from "../types";
+import { cleanCommentText, formatCommentDate } from "./commentHelpers";
 
 const props = defineProps<{
   comment: BookComment;
@@ -13,29 +17,10 @@ const emit = defineEmits<{ select: [comment: BookComment] }>();
 
 const avatarFailed = ref(false);
 const initial = computed(() => props.comment.userName.trim().slice(0, 1) || "读");
-const content = computed(() =>
-  props.comment.content
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/\[em:[^\]]+\]/g, "")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim(),
-);
-const createdAt = computed(() => {
-  if (!props.comment.createdAt) return "";
-  const date = new Date(props.comment.createdAt);
-  return Number.isNaN(date.getTime())
-    ? props.comment.createdAt
-    : new Intl.DateTimeFormat("zh-CN", {
-        month: "numeric",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      }).format(date);
-});
+const content = computed(() => cleanCommentText(props.comment.content));
+const createdAt = computed(() => formatCommentDate(props.comment.createdAt));
 
+/** 仅在卡片处于可交互态时派发选中事件。 */
 function select() {
   if (props.interactive) emit("select", props.comment);
 }

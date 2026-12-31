@@ -61,7 +61,7 @@
   --paper: var(--gray-2);
 
   color: var(--gray-12);
-  background: #f4f4f2;
+  background: var(--background-color);
   font-family: SanJiFangYuanFont, "Microsoft YaHei", sans-serif;
   font-synthesis: none;
 }
@@ -88,6 +88,8 @@
   --gray-12: #eeeeec;
 
   --danger-3: rgba(240, 138, 113, 0.16);
+  --danger-9: #c45141;
+  --danger-10: #d46252;
   --danger-11: #f08a71;
   --success-3: rgba(86, 186, 159, 0.16);
   --success-11: #56ba9f;
@@ -96,6 +98,14 @@
   --glass-tint: 34, 34, 33;
   --glass-ink: 0, 0, 0;
   --glass-border: rgba(255, 255, 255, 0.09);
+
+  /* 暗色作用域重新绑定旧别名，避免沿用 :root 的浅色计算值 */
+  --theme-color: var(--brand-9);
+  --theme-color-light: var(--brand-6);
+  --theme-color-dark: var(--brand-10);
+  --ink: var(--gray-12);
+  --muted: var(--gray-11);
+  --paper: var(--gray-2);
 
   color: var(--gray-12);
 }
@@ -121,9 +131,7 @@ html.modal-open body {
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
-  /* scrollbar-width: thin; */
   scrollbar-color: #edb18d transparent;
-
   scrollbar-width: none;
 }
 *::-webkit-scrollbar {
@@ -134,7 +142,7 @@ body {
   min-width: 320px;
   min-height: 100vh;
   margin: 0;
-  background: #f4f4f2;
+  background: var(--background-color);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -146,7 +154,9 @@ textarea {
 }
 
 button,
-input {
+input,
+textarea,
+select {
   font: inherit;
 }
 
@@ -227,5 +237,14 @@ button {
 @keyframes rotate {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+  .drawer-state button {
+    transition: none;
   }
 }

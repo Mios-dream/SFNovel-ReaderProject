@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/**
+ * 账号凭据弹窗：独立管理 App 登录与网站登录两种会话的接入、凭据导出与退出。
+ */
 import {
   ArrowLeft,
   CircleCheck,
@@ -10,7 +13,7 @@ import {
   LogOut,
   Smartphone,
 } from "@lucide/vue";
-import { computed, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch, type ComponentPublicInstance } from "vue";
 import type { AuthStatus, CredentialKind } from "../types";
 import DialogShell from "./DialogShell.vue";
 import UiButton from "./ui/UiButton.vue";
@@ -28,7 +31,6 @@ const emit = defineEmits<{
   loginWithCookie: [payload: string];
   copyCredentials: [kind: CredentialKind];
   browserLogin: [];
-  logout: [];
   logoutApp: [];
   logoutWeb: [];
 }>();
@@ -43,6 +45,12 @@ const activeTab = ref<CredentialKind>("app");
 const pasting = ref(false);
 /** 由当前面板量出来的高度，弹窗跟着它过渡。 */
 const bodyHeight = ref<number>();
+const tabButtons = ref<HTMLButtonElement[]>([]);
+
+/** 记录页签按钮节点，供方向键切换时移动焦点。 */
+function setTabButton(index: number, el: Element | ComponentPublicInstance | null) {
+  if (el instanceof HTMLButtonElement) tabButtons.value[index] = el;
+}
 
 const tabPosition = computed(() => TAB_ORDER.indexOf(activeTab.value));
 const connected = computed(() =>
@@ -60,12 +68,27 @@ const panelKey = computed(() =>
 let observer: ResizeObserver | undefined;
 let tracked: HTMLElement | undefined;
 
+/** 清空内存中的明文密码与粘贴凭据，避免关闭或连接成功后残留。 */
+function clearSensitiveInputs() {
+  password.value = "";
+  payloads.app = "";
+  payloads.web = "";
+}
+
+/** 释放当前面板高度监听。 */
+function stopTrackingPanel() {
+  tracked = undefined;
+  observer?.disconnect();
+}
+
 /**
  * 跟踪当前面板高度。
  *
  * 面板叠在同一个格子里淡入淡出，容器高度如果不显式给值，就会在两块内容之间
  * 取最大值再突跳；这里量出活动面板的真实高度写进容器，配合 CSS 过渡让弹窗
  * 平滑长缩。ResizeObserver 兜住字体加载、输入框手动拉伸这类非切换引起的变化。
+ *
+ * @param element 当前进入过渡的面板根节点。
  */
 function trackPanel(element: unknown) {
   if (!(element instanceof HTMLElement)) return;
@@ -81,15 +104,28 @@ function trackPanel(element: unknown) {
   observer.observe(element);
 }
 
+/** 切换登录页签，并重置为默认登录表单。 */
 function selectTab(tab: CredentialKind) {
   if (tab === activeTab.value) return;
   activeTab.value = tab;
   pasting.value = false;
 }
 
-/** 连接成功后退出粘贴形态，否则下次退出凭证会落回那张旧 JSON 表单。 */
+/** 支持 tablist 左右方向键切换页签并同步移动焦点。 */
+function handleTabKeydown(event: KeyboardEvent) {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  const offset = event.key === "ArrowRight" ? 1 : -1;
+  const nextIndex = (tabPosition.value + offset + TAB_ORDER.length) % TAB_ORDER.length;
+  selectTab(TAB_ORDER[nextIndex]);
+  tabButtons.value[nextIndex]?.focus();
+}
+
+/** 连接成功后退出粘贴形态并清空敏感输入，避免退出登录时回落旧凭据。 */
 watch(connected, (value) => {
-  if (value) pasting.value = false;
+  if (!value) return;
+  pasting.value = false;
+  clearSensitiveInputs();
 });
 
 /** 粘贴的凭据可能属于另一侧会话，desk 更新目标页签后跟着切过去。 */
@@ -104,8 +140,8 @@ watch(
   () => props.open,
   (open) => {
     if (!open) {
-      tracked = undefined;
-      observer?.disconnect();
+      stopTrackingPanel();
+      clearSensitiveInputs();
       return;
     }
     // 重开时先交还自动高度，避免上一次面板的高度被当成过渡起点。
@@ -116,17 +152,25 @@ watch(
   { immediate: true },
 );
 
+onBeforeUnmount(() => {
+  stopTrackingPanel();
+  observer = undefined;
+});
+
+/** 提交账号密码登录；请求进行中时阻止重复提交。 */
 function submitPassword() {
-  emit("login", username.value.trim(), password.value);
+  if (props.busy) return;
+  const trimmed = username.value.trim();
+  if (!trimmed || !password.value) return;
+  emit("login", trimmed, password.value);
 }
 
-/** 提交即清空输入框：凭据已经交给上层，留在这里只是重复内容。 */
+/** 提交粘贴的凭据 JSON；保留输入直至连接成功或弹窗关闭，避免失败时重复粘贴。 */
 function submitPayload() {
-  const tab = activeTab.value;
-  const payload = payloads[tab].trim();
+  if (props.busy) return;
+  const payload = payloads[activeTab.value].trim();
   if (!payload) return;
   emit("loginWithCookie", payload);
-  payloads[tab] = "";
 }
 </script>
 
@@ -143,213 +187,212 @@ function submitPayload() {
       :style="{ '--tab-index': String(tabPosition) }"
       role="tablist"
       aria-label="登录方式"
+      @keydown="handleTabKeydown"
     >
-        <span class="tab-indicator" aria-hidden="true"></span>
-        <button
-          class="login-tab"
-          :class="{ active: activeTab === 'app' }"
-          role="tab"
-          :aria-selected="activeTab === 'app'"
-          type="button"
-          @click="selectTab('app')"
-        >
-          App 登录
-        </button>
-        <button
-          class="login-tab"
-          :class="{ active: activeTab === 'web' }"
-          role="tab"
-          :aria-selected="activeTab === 'web'"
-          type="button"
-          @click="selectTab('web')"
-        >
-          网站登录
-        </button>
-      </div>
-      <div
-        class="login-body"
-        :style="bodyHeight ? { height: `${bodyHeight}px` } : undefined"
+      <span class="tab-indicator" aria-hidden="true"></span>
+      <button
+        v-for="(tab, index) in TAB_ORDER"
+        :key="tab"
+        :ref="(el) => setTabButton(index, el)"
+        class="login-tab"
+        :class="{ active: activeTab === tab }"
+        role="tab"
+        :aria-selected="activeTab === tab"
+        :tabindex="activeTab === tab ? 0 : -1"
+        type="button"
+        @click="selectTab(tab)"
       >
-        <Transition name="panel-fade" appear @enter="trackPanel">
-          <div :key="panelKey" class="login-panel" role="tabpanel">
-            <!-- App 登录 -->
-            <template v-if="activeTab === 'app'">
-              <div v-if="auth.appAuthenticated" class="connected-state">
-                <span class="connection-icon app"
-                  ><Smartphone :size="21"
-                /></span>
-                <div class="connection-copy">
-                  <strong>App 登录已连接</strong>
-                  <small>完整功能可用</small>
-                </div>
-                <CircleCheck class="connection-check" :size="20" />
-                <button
-                  class="credential-button"
-                  type="button"
-                  :disabled="busy"
-                  @click="emit('copyCredentials', 'app')"
-                >
-                  <Copy :size="15" />复制登录凭据
-                </button>
-                <button
-                  class="disconnect-button"
-                  type="button"
-                  @click="emit('logoutApp')"
-                >
-                  <LogOut :size="16" />退出 App 凭证
-                </button>
+        {{ tab === "app" ? "App 登录" : "网站登录" }}
+      </button>
+    </div>
+    <div
+      class="login-body"
+      :style="bodyHeight ? { height: `${bodyHeight}px` } : undefined"
+    >
+      <Transition name="panel-fade" appear @enter="trackPanel">
+        <div :key="panelKey" class="login-panel" role="tabpanel">
+          <!-- App 登录 -->
+          <template v-if="activeTab === 'app'">
+            <div v-if="auth.appAuthenticated" class="connected-state">
+              <span class="connection-icon app"><Smartphone :size="21" /></span>
+              <div class="connection-copy">
+                <strong>App 登录已连接</strong>
+                <small>完整功能可用</small>
               </div>
-              <template v-else-if="pasting">
-                <p>请粘贴复制的凭据Json</p>
-                <form class="login-form" @submit.prevent="submitPayload">
-                  <textarea
-                    v-model="payloads.app"
-                    autocomplete="off"
-                    autocapitalize="off"
-                    spellcheck="false"
-                    rows="3"
-                    placeholder='{ "cookie": "…", "deviceId": "…" }'
-                    required
-                  ></textarea>
-                  <UiButton
-                    class="full"
-                    variant="primary"
-                    block
-                    type="submit"
-                    :disabled="busy"
-                  >
-                    <LoaderCircle v-if="busy" class="spin" :size="18" />{{
-                      busy ? "正在连接" : "连接登录"
-                    }}
-                  </UiButton>
-                </form>
-                <button
-                  class="toggle-button"
-                  type="button"
-                  @click="pasting = false"
-                >
-                  <ArrowLeft :size="14" />返回密码登录
-                </button>
-              </template>
-              <template v-else>
-                <p>连接 App 凭证获取完整功能，但可能触发风控。</p>
-                <form class="login-form" @submit.prevent="submitPassword">
-                  <input
-                    v-model="username"
-                    autocomplete="username"
-                    placeholder="账号"
-                    required
-                  />
-                  <input
-                    v-model="password"
-                    autocomplete="current-password"
-                    placeholder="密码"
-                    type="password"
-                    required
-                  />
-                  <UiButton
-                    class="full"
-                    variant="primary"
-                    block
-                    type="submit"
-                    :disabled="busy"
-                  >
-                    <LoaderCircle v-if="busy" class="spin" :size="18" />{{
-                      busy ? "正在连接" : "连接 App 登录"
-                    }}
-                  </UiButton>
-                </form>
-                <button
-                  class="toggle-button"
-                  type="button"
-                  @click="pasting = true"
-                >
-                  <ClipboardPaste :size="14" />通过Cookie登录
-                </button>
-              </template>
-            </template>
-            <!-- 网站登录 -->
-            <template v-else>
-              <div v-if="auth.webAuthenticated" class="connected-state">
-                <span class="connection-icon web"><Globe2 :size="21" /></span>
-                <div class="connection-copy">
-                  <strong>网站登录已连接</strong>
-                  <small>小说、书架等基础功能可用</small>
-                </div>
-                <CircleCheck class="connection-check" :size="20" />
-                <button
-                  class="credential-button"
-                  type="button"
-                  :disabled="busy"
-                  @click="emit('copyCredentials', 'web')"
-                >
-                  <Copy :size="15" />复制登录凭据
-                </button>
-                <button
-                  class="disconnect-button"
-                  type="button"
-                  @click="emit('logoutWeb')"
-                >
-                  <LogOut :size="16" />退出网站凭证
-                </button>
-              </div>
-              <template v-else-if="pasting">
-                <p>请粘贴复制的凭据Json</p>
-                <form class="login-form" @submit.prevent="submitPayload">
-                  <textarea
-                    v-model="payloads.web"
-                    autocomplete="off"
-                    autocapitalize="off"
-                    spellcheck="false"
-                    rows="3"
-                    placeholder='{ "cookie": "…", "deviceId": "…" }'
-                    required
-                  ></textarea>
-                  <UiButton
-                    class="full"
-                    variant="primary"
-                    block
-                    type="submit"
-                    :disabled="busy"
-                  >
-                    <LoaderCircle v-if="busy" class="spin" :size="18" />{{
-                      busy ? "正在连接" : "连接登录"
-                    }}
-                  </UiButton>
-                </form>
-                <button
-                  class="toggle-button"
-                  type="button"
-                  @click="pasting = false"
-                >
-                  <ArrowLeft :size="14" />返回网站登录
-                </button>
-              </template>
-              <template v-else>
-                <p>用于小说，书架等基础功能的访问。</p>
+              <CircleCheck class="connection-check" :size="20" />
+              <button
+                class="credential-button"
+                type="button"
+                :disabled="busy"
+                @click="emit('copyCredentials', 'app')"
+              >
+                <Copy :size="15" />复制登录凭据
+              </button>
+              <button
+                class="disconnect-button"
+                type="button"
+                :disabled="busy"
+                @click="emit('logoutApp')"
+              >
+                <LogOut :size="16" />退出 App 凭证
+              </button>
+            </div>
+            <template v-else-if="pasting">
+              <p>请粘贴复制的凭据 JSON</p>
+              <form class="login-form" @submit.prevent="submitPayload">
+                <textarea
+                  v-model="payloads.app"
+                  aria-label="App 登录凭据 JSON"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  rows="3"
+                  placeholder='{ "cookie": "…", "deviceId": "…" }'
+                  required
+                ></textarea>
                 <UiButton
                   class="full"
                   variant="primary"
                   block
+                  type="submit"
                   :disabled="busy"
-                  @click="emit('browserLogin')"
                 >
                   <LoaderCircle v-if="busy" class="spin" :size="18" />{{
-                    busy ? "正在等待官方登录" : "连接网站登录"
+                    busy ? "正在连接" : "连接登录"
                   }}
                 </UiButton>
-                <button
-                  class="toggle-button"
-                  type="button"
-                  @click="pasting = true"
-                >
-                  <ClipboardPaste :size="14" />通过Cookie登录
-                </button>
-              </template>
+              </form>
+              <button
+                class="toggle-button"
+                type="button"
+                @click="pasting = false"
+              >
+                <ArrowLeft :size="14" />返回密码登录
+              </button>
             </template>
-          </div>
-        </Transition>
-      </div>
+            <template v-else>
+              <p>连接 App 凭证获取完整功能，但可能触发风控。</p>
+              <form class="login-form" @submit.prevent="submitPassword">
+                <input
+                  v-model="username"
+                  aria-label="账号"
+                  autocomplete="username"
+                  placeholder="账号"
+                  required
+                />
+                <input
+                  v-model="password"
+                  aria-label="密码"
+                  autocomplete="current-password"
+                  placeholder="密码"
+                  type="password"
+                  required
+                />
+                <UiButton
+                  class="full"
+                  variant="primary"
+                  block
+                  type="submit"
+                  :disabled="busy"
+                >
+                  <LoaderCircle v-if="busy" class="spin" :size="18" />{{
+                    busy ? "正在连接" : "连接 App 登录"
+                  }}
+                </UiButton>
+              </form>
+              <button
+                class="toggle-button"
+                type="button"
+                @click="pasting = true"
+              >
+                <ClipboardPaste :size="14" />通过 Cookie 登录
+              </button>
+            </template>
+          </template>
+          <!-- 网站登录 -->
+          <template v-else>
+            <div v-if="auth.webAuthenticated" class="connected-state">
+              <span class="connection-icon web"><Globe2 :size="21" /></span>
+              <div class="connection-copy">
+                <strong>网站登录已连接</strong>
+                <small>小说、书架等基础功能可用</small>
+              </div>
+              <CircleCheck class="connection-check" :size="20" />
+              <button
+                class="credential-button"
+                type="button"
+                :disabled="busy"
+                @click="emit('copyCredentials', 'web')"
+              >
+                <Copy :size="15" />复制登录凭据
+              </button>
+              <button
+                class="disconnect-button"
+                type="button"
+                :disabled="busy"
+                @click="emit('logoutWeb')"
+              >
+                <LogOut :size="16" />退出网站凭证
+              </button>
+            </div>
+            <template v-else-if="pasting">
+              <p>请粘贴复制的凭据 JSON</p>
+              <form class="login-form" @submit.prevent="submitPayload">
+                <textarea
+                  v-model="payloads.web"
+                  aria-label="网站登录凭据 JSON"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  rows="3"
+                  placeholder='{ "cookie": "…", "deviceId": "…" }'
+                  required
+                ></textarea>
+                <UiButton
+                  class="full"
+                  variant="primary"
+                  block
+                  type="submit"
+                  :disabled="busy"
+                >
+                  <LoaderCircle v-if="busy" class="spin" :size="18" />{{
+                    busy ? "正在连接" : "连接登录"
+                  }}
+                </UiButton>
+              </form>
+              <button
+                class="toggle-button"
+                type="button"
+                @click="pasting = false"
+              >
+                <ArrowLeft :size="14" />返回网站登录
+              </button>
+            </template>
+            <template v-else>
+              <p>用于小说、书架等基础功能的访问。</p>
+              <UiButton
+                class="full"
+                variant="primary"
+                block
+                :disabled="busy"
+                @click="emit('browserLogin')"
+              >
+                <LoaderCircle v-if="busy" class="spin" :size="18" />{{
+                  busy ? "正在等待官方登录" : "连接网站登录"
+                }}
+              </UiButton>
+              <button
+                class="toggle-button"
+                type="button"
+                @click="pasting = true"
+              >
+                <ClipboardPaste :size="14" />通过 Cookie 登录
+              </button>
+            </template>
+          </template>
+        </div>
+      </Transition>
+    </div>
   </DialogShell>
 </template>
 
@@ -521,12 +564,13 @@ function submitPayload() {
   cursor: pointer;
   transition: 0.16s;
 }
-.credential-button:hover {
+.credential-button:hover:not(:disabled) {
   border-color: #d79882;
   color: #7a4433;
 }
-.credential-button:disabled {
-  cursor: wait;
+.credential-button:disabled,
+.disconnect-button:disabled {
+  cursor: not-allowed;
   opacity: 0.6;
 }
 .disconnect-button {
@@ -534,6 +578,7 @@ function submitPayload() {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  width: 100%;
   min-height: 34px;
   border: 1px solid #e6c5b8;
   border-radius: 8px;
@@ -542,10 +587,7 @@ function submitPayload() {
   font-size: 12px;
   font-weight: 600;
 }
-.disconnect-button {
-  width: 100%;
-}
-.disconnect-button:hover {
+.disconnect-button:hover:not(:disabled) {
   border-color: #d79882;
   color: #fff;
   background: #c96f48;
@@ -573,5 +615,18 @@ function submitPayload() {
 }
 .full {
   margin-top: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-indicator,
+  .login-tab,
+  .login-body,
+  .panel-fade-enter-active,
+  .panel-fade-leave-active,
+  .credential-button,
+  .disconnect-button,
+  .toggle-button {
+    transition: none;
+  }
 }
 </style>

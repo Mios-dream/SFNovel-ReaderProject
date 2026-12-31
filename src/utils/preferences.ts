@@ -58,13 +58,15 @@ export function writePreference(key: string, value: unknown): void {
 }
 
 /**
- * 从任意 JSON 值里读一个字段，形态不符时返回 `undefined`。
+ * 将任意 JSON 值收窄为普通键值对象，数组、原始值或 `null` 统一返回空对象 `{}`。
  *
- * 用于把 `JSON.parse` 的结果从 `unknown` 收窄成对象，避免调用方
- * 到处写 `as Partial<T>` 断言。
+ * 用于把 `JSON.parse` 的结果从 `unknown` 安全收窄，避免调用方手写类型断言。
+ *
+ * @param value 待收窄的原始值。
+ * @returns 可安全按字段访问的对象；非普通对象时返回空对象 `{}`。
  */
 export function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null
+  return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
 }

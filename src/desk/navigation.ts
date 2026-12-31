@@ -1,14 +1,13 @@
-import { ref } from "vue";
-import { router } from "../router";
-import type { ViewName } from "../types";
-
 /**
- * 视图与路由的唯一映射。
+ * 视图与路由的唯一映射及导航桥接。
  *
- * 导航只有一份真相——`route.path`；这里的常量负责把视图名翻译成路径，不再回写
- * 任何「当前视图」状态。返回视图的记忆（`returnViews`）是模块级单例：它跨路由
- * 存活、但不驱动渲染，放在模块作用域比挂进 provider 更贴近它的生命周期。
+ * 本模块不反向依赖 `src/router.ts`（路由实例由 `router.ts` 创建后单向注入
+ * `bindNavigationRouter`），从而彻底消除 `router.ts <-> navigation.ts` 循环依赖。
+ * 导航真相始终以 `router.currentRoute` 为准，`returnViews` 仅记录返回目标。
  */
+import { ref } from "vue";
+import type { Router } from "vue-router";
+import type { ViewName } from "../types";
 
 /** 评论区挂在作品详情路径下，但返回链上是独立一层。 */
 export const COMMENTS_PATH = "/remote-book/comments";
@@ -20,10 +19,17 @@ export const TICKET_BOOK_PATH = "/ticket-book";
  * 返回链上的层。
  *
  * `ViewName` 是「侧栏与会话归属」用的粗粒度视图；返回需要更细的粒度，因此评论
- * 区单独参与路由层判定，但不进入侧栏枚举。新增一层只需在这里加一个成员，并在
- * `workspace` 的返回表里补一行。
+ * 区与月票纪念册单独参与路由层判定，但不进入侧栏枚举。
  */
 export type RouteLayer = ViewName | "comments" | "ticketBook";
+
+/** 评论区查询参数。 */
+export type CommentsQuery = { tab: string; comment?: string };
+
+/** 离开月票纪念册时的返回目标；保留评论区查询参数或本地书名。 */
+export type TicketBookReturn =
+  | { layer: "comments"; query: CommentsQuery }
+  | { layer: ViewName; bookName?: string };
 
 /** 视图与路径的唯一映射；`libraryDetail` 的地址带书名，单独按前缀识别。 */
 const VIEW_PATHS: Record<Exclude<ViewName, "libraryDetail">, string> = {
@@ -36,14 +42,34 @@ const VIEW_PATHS: Record<Exclude<ViewName, "libraryDetail">, string> = {
   audioPlayer: "/audio",
 };
 
-const READER_VIEWS: readonly ViewName[] = [
+const READER_VIEWS: readonly RouteLayer[] = [
   "reader",
   "comicReader",
   "audioPlayer",
 ];
 
+let boundRouter: Router | undefined;
+
+/**
+ * 绑定全局 Vue Router 实例，由 `src/router.ts` 在初始化完成后调用一次。
+ *
+ * @param router 已创建的路由实例。
+ */
+export function bindNavigationRouter(router: Router) {
+  boundRouter = router;
+}
+
+function requireRouter(): Router {
+  if (!boundRouter) {
+    throw new Error("Navigation router has not been bound");
+  }
+  return boundRouter;
+}
+
 /** 阅读类视图共享同一套返回与来源规则。 */
-export function isReaderView(view: ViewName) {
+export function isReaderView(
+  view: RouteLayer,
+): view is "reader" | "comicReader" | "audioPlayer" {
   return READER_VIEWS.includes(view);
 }
 
@@ -55,19 +81,18 @@ function viewPath(view: ViewName, bookName?: string) {
   return VIEW_PATHS[view];
 }
 
-/** 子路径也算该视图；评论区因此仍归属远端详情，侧栏高亮与会话归属不变。 */
+/** 子路径也算该视图；评论区因此仍归属作品详情路径前缀。 */
 function belongsTo(path: string, base: string) {
   return path === base || path.startsWith(`${base}/`);
 }
 
 /**
- * 由当前路径反推视图。
+ * 根据给定路径反推粗粒度视图名。
  *
- * 反查由上表推导，不另写一份 `if` 链——否则新增视图要改两处，漏改只会表现为
- * 侧栏高亮错位。未知路径按发现页处理。
+ * @param path 路由路径。
+ * @returns 对应的 `ViewName`；未知路径按发现页处理。
  */
-export function currentView(): ViewName {
-  const { path } = router.currentRoute.value;
+export function viewForPath(path: string): ViewName {
   if (path.startsWith("/library/")) return "libraryDetail";
   const entry = (Object.entries(VIEW_PATHS) as [ViewName, string][]).find(
     ([, base]) => belongsTo(path, base),
@@ -76,29 +101,80 @@ export function currentView(): ViewName {
 }
 
 /**
- * 当前返回层。
+ * 根据给定路径反推返回层。
  *
- * 与 `currentView()` 只在评论区有分歧：后者按前缀把它归入远端详情（侧栏与会话
- * 需要），前者把它当独立一层（返回手势需要）。其余层两者一致。
+ * @param path 路由路径。
+ * @returns 对应的 `RouteLayer`。
  */
-export function currentLayer(): RouteLayer {
-  const { path } = router.currentRoute.value;
+export function layerForPath(path: string): RouteLayer {
   if (path === COMMENTS_PATH) return "comments";
   if (path === TICKET_BOOK_PATH) return "ticketBook";
-  return currentView();
+  return viewForPath(path);
 }
 
-/** 进入月票纪念册；记下来源页面，返回时按来源恢复。 */
+/** 由当前路由路径反推视图。 */
+export function currentView(): ViewName {
+  return viewForPath(requireRouter().currentRoute.value.path);
+}
+
+/**
+ * 当前返回层。
+ *
+ * 与 `currentView()` 只在评论区与纪念册有分歧：返回手势将两者视作独立一层。
+ */
+export function currentLayer(): RouteLayer {
+  return layerForPath(requireRouter().currentRoute.value.path);
+}
+
+/**
+ * 注册路由切换完成后的监听，供工作区域同步浏览器前进/后退后的会话与刷新状态。
+ *
+ * @param listener 路由完成切换后接收目标路径的回调。
+ * @returns 注销监听的函数。
+ */
+export function onAfterNavigate(listener: (toPath: string) => void) {
+  return requireRouter().afterEach((to) => {
+    listener(to.path);
+  });
+}
+
+/** 进入月票纪念册；完整记下来源层、查询参数或本地书名，返回时精确恢复。 */
 export async function pushTicketBook() {
-  if (router.currentRoute.value.path === TICKET_BOOK_PATH) return;
-  returnViews.ticketBook.value = currentView();
+  const router = requireRouter();
+  const route = router.currentRoute.value;
+  if (route.path === TICKET_BOOK_PATH) return;
+  const layer = layerForPath(route.path);
+  if (layer === "comments") {
+    const tab =
+      typeof route.query.tab === "string" && route.query.tab
+        ? route.query.tab
+        : "comments";
+    const comment =
+      typeof route.query.comment === "string" && route.query.comment
+        ? route.query.comment
+        : undefined;
+    returnViews.ticketBook.value = {
+      layer: "comments",
+      query: comment ? { tab, comment } : { tab },
+    };
+  } else if (layer === "libraryDetail") {
+    const encoded = route.path.slice("/library/".length);
+    let bookName: string | undefined;
+    try {
+      bookName = encoded ? decodeURIComponent(encoded) : undefined;
+    } catch {
+      bookName = encoded || undefined;
+    }
+    returnViews.ticketBook.value = { layer: "libraryDetail", bookName };
+  } else {
+    returnViews.ticketBook.value = { layer: viewForPath(route.path) };
+  }
   await router.push(TICKET_BOOK_PATH);
 }
 
-type CommentsQuery = { tab: string; comment?: string };
-
 /** 进入评论区；tab 与定位评论通过 query 传递。 */
 export async function pushComments(query: CommentsQuery) {
+  const router = requireRouter();
   if (
     router.currentRoute.value.path === COMMENTS_PATH &&
     router.currentRoute.value.query.tab === query.tab &&
@@ -109,13 +185,9 @@ export async function pushComments(query: CommentsQuery) {
   await router.push({ path: COMMENTS_PATH, query });
 }
 
-/** 评论区内部换层（切 tab、开关讨论详情）用 replace，不增长浏览器历史。 */
-export async function setCommentsQuery(query: CommentsQuery) {
-  await router.replace({ path: COMMENTS_PATH, query });
-}
-
 /** 跳转到目标视图；已在目标路径时只保留状态变更，不重复导航。 */
 export async function pushView(view: ViewName, bookName?: string) {
+  const router = requireRouter();
   const target = viewPath(view, bookName);
   if (router.currentRoute.value.path === target) return;
   await router.push(target);
@@ -125,5 +197,5 @@ export async function pushView(view: ViewName, bookName?: string) {
 export const returnViews = {
   remoteDetail: ref<ViewName>("bookshelf"),
   online: ref<ViewName>("remoteDetail"),
-  ticketBook: ref<ViewName>("discover"),
+  ticketBook: ref<TicketBookReturn>({ layer: "discover" }),
 };

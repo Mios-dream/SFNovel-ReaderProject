@@ -10,15 +10,19 @@ import type {
 import { currentView, pushView, returnViews } from "../navigation";
 import { nativeErrorMessage } from "../../utils/native";
 import type { Notify } from "../../composables/useToast";
+import type { BookshelfResponse } from "./bookshelf";
 
 /** 远端作品按内容形态分组；作品未标注形态时按小说处理。 */
 type RemoteMedia = Partial<Record<MediaType, Novel>>;
 
+/** 与后端 `DEFAULT_USER_NAME` 对齐的占位用户名。 */
+const DEFAULT_PLACEHOLDER_USER = "已登录 SF 账号";
+
 type RemoteDeskOptions = {
   auth: Ref<AuthStatus>;
   notify: Notify;
-  /** 收藏变化后刷新远端书架。 */
-  refreshBookshelf: () => Promise<void>;
+  /** 收藏变化后用同一次书架回读结果同步书架页，避免重复请求 `get_bookshelf`。 */
+  syncBookshelf: (response: BookshelfResponse) => void;
   /** 离开详情会话时释放在线阅读缓冲。 */
   resetOnlineSession: () => void;
 };
@@ -52,20 +56,28 @@ function remoteDetailKey(novel: Novel) {
   return `${remoteMediaType(novel)}:${novel.novelId}:${novel.mediaId || ""}:${novel.sourcePath || ""}`;
 }
 
-function remoteFavoriteKey(novel: Novel) {
-  return `${remoteMediaType(novel)}:${novel.novelId}:${novel.mediaId || ""}`;
-}
-
 /**
- * 详情页作品与书架条目的 bookshelfType 可能不一致（详情来自搜索或推荐时通常缺失）。
- * 只按类型键匹配会把已在书架的书判成未收藏，因此额外保存一个只依赖编号的兜底键。
+ * 生成带内容形态前缀的收藏键，严格隔离小说、有声与漫画的编号空间。
+ *
+ * 漫画在搜索结果中 `mediaId === novelId`、在书架结果中 `mediaId` 为空，
+ * 因此小说与漫画统一只按 `kind:novelId` 建键，有声按 `audio:novelId:mediaId` 建键。
  */
-function remoteFavoriteIdKey(novel: Novel) {
-  return `${novel.novelId}:${novel.mediaId || ""}`;
+function remoteFavoriteKey(novel: Novel) {
+  const kind = remoteMediaType(novel);
+  if (kind === "audio") {
+    return `audio:${novel.novelId}:${novel.mediaId || ""}`;
+  }
+  return `${kind}:${novel.novelId}`;
 }
 
+/** 返回可用于收藏态匹配的全部形态安全键，避免跨媒体同编号误判。 */
 function remoteFavoriteAliases(novel: Novel) {
-  return [remoteFavoriteKey(novel), remoteFavoriteIdKey(novel)];
+  const kind = remoteMediaType(novel);
+  const keys = [remoteFavoriteKey(novel)];
+  if (kind === "audio" && novel.mediaId) {
+    keys.push(`audio:media:${novel.mediaId}`);
+  }
+  return keys;
 }
 
 /**
@@ -77,7 +89,7 @@ function remoteFavoriteAliases(novel: Novel) {
 export function createRemoteDesk({
   auth,
   notify,
-  refreshBookshelf,
+  syncBookshelf,
   resetOnlineSession,
 }: RemoteDeskOptions) {
   const remoteBook = ref<Novel>();
@@ -95,13 +107,13 @@ export function createRemoteDesk({
   let favoritesGeneration = 0;
 
   /** 会话是否处于活动状态；与路由无关，进入/离开时显式维护。 */
-  let sessionActive = false;
+  const sessionActive = ref(false);
   let localSessionKey = "";
   let bookRequest = 0;
   let generation = 0;
 
   function isSessionActive() {
-    return sessionActive;
+    return sessionActive.value;
   }
 
   function hasRemoteFavorite(novel: Novel) {
@@ -133,7 +145,7 @@ export function createRemoteDesk({
     const currentGeneration = ++favoritesGeneration;
     const request = (async () => {
       try {
-        const response = await invoke<{ items: Novel[] }>("get_bookshelf", {
+        const response = await invoke<BookshelfResponse>("get_bookshelf", {
           forceRefresh,
         });
         // 并发回读时只认最后一次结果，避免旧请求的书架快照覆盖新状态。
@@ -142,6 +154,7 @@ export function createRemoteDesk({
         for (const item of response.items)
           for (const alias of remoteFavoriteAliases(item)) keys.add(alias);
         remoteFavoriteKeys.value = keys;
+        if (forceRefresh) syncBookshelf(response);
       } catch (error) {
         // 读取失败时保留上一次结果：清空会把已收藏误显示为未收藏。
         console.error("[SF Novel Flow] 读取书架失败", error);
@@ -154,6 +167,7 @@ export function createRemoteDesk({
     return pending;
   }
 
+  /** 切换作品的远端书架收藏状态，并用单次强制回读同时更新按钮与书架页。 */
   async function toggleRemoteFavorite(novel: Novel) {
     const key = remoteFavoriteKey(novel);
     if (remoteFavoriteLoading.value) return;
@@ -168,9 +182,8 @@ export function createRemoteDesk({
           mediaId: novel.mediaId,
         },
       );
-      // 写操作实时生效；强制回读后按钮与书架页同时切到最终状态。
+      // 写操作实时生效；单次强制回读同时刷新收藏态与书架页数据。
       await loadRemoteFavorites(true);
-      void refreshBookshelf();
       notify(favorited ? "已取消收藏" : "已收藏");
     } catch (error) {
       // 失败时同样回读，避免把过期状态一直留在界面上。
@@ -185,11 +198,30 @@ export function createRemoteDesk({
   }
 
   watch(
-    () => auth.value.appAuthenticated,
-    (authenticated) => {
+    [
+      () => auth.value.appAuthenticated,
+      () => auth.value.webAuthenticated,
+      () => auth.value.userName,
+    ],
+    (
+      [appAuthenticated, webAuthenticated, userName],
+      [previousApp, previousWeb, previousUser],
+    ) => {
+      const authChanged =
+        appAuthenticated !== previousApp || webAuthenticated !== previousWeb;
+      const switchedUser =
+        Boolean(previousUser) &&
+        Boolean(userName) &&
+        previousUser !== DEFAULT_PLACEHOLDER_USER &&
+        userName !== previousUser;
+      if (!authChanged && !switchedUser) return;
+      favoritesGeneration += 1;
+      favoritesRequest = undefined;
       remoteFavoriteKeys.value = new Set();
       remoteFavoriteLoading.value = "";
-      if (authenticated && sessionActive) void loadRemoteFavorites();
+      if ((appAuthenticated || webAuthenticated) && sessionActive.value) {
+        void loadRemoteFavorites();
+      }
     },
   );
 
@@ -242,7 +274,7 @@ export function createRemoteDesk({
     kind: "novel" | "comic",
   ): Promise<Partial<Novel> | undefined> {
     if (
-      sessionActive &&
+      sessionActive.value &&
       remoteBook.value &&
       remoteDetailKey(remoteBook.value) === remoteDetailKey(novel)
     ) {
@@ -292,12 +324,16 @@ export function createRemoteDesk({
     });
   }
 
+  /** 结束当前详情会话，清空作品、媒体变体、探测状态与在线阅读缓冲。 */
   function clearSession() {
-    sessionActive = false;
+    sessionActive.value = false;
     localSessionKey = "";
     bookRequest += 1;
     generation += 1;
+    remoteBook.value = undefined;
     remoteBookLoading.value = false;
+    remoteMedia.value = {};
+    remoteMediaDetecting.value = false;
     detailCache.clear();
     detailRequests.clear();
     resetOnlineSession();
@@ -305,6 +341,12 @@ export function createRemoteDesk({
 
   /**
    * 拉取当前作品详情，并探测同一作品的有声与漫画变体。
+   *
+   * 变体探测仅填充缺失的媒体形态，绝不以稀疏搜索结果覆写已加载的完整详情。
+   *
+   * @param novel 当前作品。
+   * @param requestGeneration 会话代数。
+   * @param request 本次打开请求序号。
    * @param preserveMedia 切换内容形态时跳过变体探测。
    */
   async function hydrateSession(
@@ -341,7 +383,8 @@ export function createRemoteDesk({
       const detected: RemoteMedia = { ...remoteMedia.value };
       for (const candidate of candidates) {
         if (isSameRemoteWork(candidate, novel)) {
-          detected[remoteMediaType(candidate)] = candidate;
+          const kind = remoteMediaType(candidate);
+          if (!detected[kind]) detected[kind] = candidate;
         }
       }
       remoteMedia.value = detected;
@@ -362,7 +405,7 @@ export function createRemoteDesk({
     }
     if (!preserveMedia) {
       clearSession();
-      sessionActive = true;
+      sessionActive.value = true;
       sessionView.value = "remoteDetail";
     }
     const requestGeneration = preserveMedia ? generation : ++generation;
@@ -391,13 +434,13 @@ export function createRemoteDesk({
     seedMedia?: RemoteMedia,
   ) {
     if (
-      sessionActive &&
+      sessionActive.value &&
       sessionView.value === "libraryDetail" &&
       localSessionKey === key
     )
       return;
     clearSession();
-    sessionActive = true;
+    sessionActive.value = true;
     sessionView.value = "libraryDetail";
     localSessionKey = key;
     const requestGeneration = ++generation;

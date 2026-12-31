@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+/**
+ * 作品讨论页：分页展示评论与书评，并通过路由 query 同步讨论详情抽屉状态。
+ */
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   ArrowUpRight,
   BookOpen,
@@ -7,7 +10,7 @@ import {
   MessageCircle,
   Star,
 } from "@lucide/vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import BookCommentCard from "../components/BookCommentCard.vue";
 import BookCommentDetail from "../components/BookCommentDetail.vue";
 import DiscussionDanmaku from "../components/DiscussionDanmaku.vue";
@@ -17,21 +20,45 @@ import {
   useBookDiscussions,
   type DiscussionTab,
 } from "../composables/useBookDiscussions";
-import type { BookComment } from "../types";
+import type { BookComment, MediaType } from "../types";
 
 import { useRemote, useWorkspace } from "../desk";
-import { setCommentsQuery } from "../desk/navigation";
+
+const COMMENTS_PATH = "/remote-book/comments";
 
 const remote = useRemote();
 const workspace = useWorkspace();
-
 const route = useRoute();
-const novel = computed(() => remote.remoteBook.value);
+const router = useRouter();
+
+const novel = computed(() =>
+  remote.isSessionActive() ? remote.remoteBook.value : undefined,
+);
 const initialTab: DiscussionTab =
   route.query.tab === "reviews" ? "reviews" : "comments";
 const { activeTab, current, highlights, selectTab, loadMore, reload } =
   useBookDiscussions(novel, 16, initialTab);
 const pageElement = ref<HTMLElement>();
+
+const compactViewport = ref(
+  typeof window !== "undefined" &&
+    window.matchMedia("(max-width: 900px)").matches,
+);
+let compactViewportQuery: MediaQueryList | undefined;
+
+function syncCompactViewport() {
+  compactViewport.value = compactViewportQuery?.matches ?? false;
+}
+
+onMounted(() => {
+  compactViewportQuery = window.matchMedia("(max-width: 900px)");
+  syncCompactViewport();
+  compactViewportQuery.addEventListener("change", syncCompactViewport);
+});
+onBeforeUnmount(() => {
+  compactViewportQuery?.removeEventListener("change", syncCompactViewport);
+});
+
 /** 讨论详情由 query 驱动，页面内关闭与返回手势共用这一层状态。 */
 const selectedComment = computed(() => {
   const commentId = Number(route.query.comment);
@@ -39,7 +66,7 @@ const selectedComment = computed(() => {
   return current.value.items.find((item) => item.commentId === commentId);
 });
 
-const mediaKind = computed<"novel" | "audio" | "comic">(
+const mediaKind = computed<MediaType>(
   () => novel.value?.bookshelfType || "novel",
 );
 const mediaLabel = computed(() =>
@@ -51,6 +78,11 @@ const mediaLabel = computed(() =>
 );
 const tabLabel = computed(() =>
   activeTab.value === "reviews" ? "书评" : "评论",
+);
+const coverBackdropStyle = computed(() =>
+  novel.value?.novelCover
+    ? { backgroundImage: `url(${JSON.stringify(novel.value.novelCover)})` }
+    : undefined,
 );
 const contextTags = computed(() => {
   const work = novel.value;
@@ -72,6 +104,11 @@ const latestChapter = computed(
     novel.value?.lastUpdateTime,
 );
 
+/** 替换当前讨论页 query，避免切 tab 或开关评论抽屉时增长浏览器历史。 */
+function replaceCommentsQuery(query: { tab: DiscussionTab; comment?: string }) {
+  void router.replace({ path: COMMENTS_PATH, query });
+}
+
 function formatMetric(value?: number) {
   if (value == null) return "--";
   if (value >= 10000)
@@ -91,39 +128,52 @@ function formatDate(value?: string) {
       }).format(date);
 }
 
+/** 切换评论/书评页签并回滚至顶部，遵守 `prefers-reduced-motion`。 */
 function switchTab(tab: DiscussionTab) {
   if (tab === activeTab.value) return;
   selectTab(tab);
-  void setCommentsQuery({ tab });
+  replaceCommentsQuery({ tab });
+  const reduceMotion = window.matchMedia(
+    "(prefers-reduced-motion: reduce)",
+  ).matches;
   void nextTick(() => {
-    pageElement.value?.scrollTo({ top: 0, behavior: "smooth" });
+    pageElement.value?.scrollTo({
+      top: 0,
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
   });
 }
 
+/** 滚至底部阈值时加载下一页；出错或无更多内容时停止自动触发，避免死循环。 */
 function handleScroll() {
   const element = pageElement.value;
-  if (!element || current.value.loading || current.value.loadingMore) return;
-  if (element.scrollHeight - element.scrollTop - element.clientHeight < 240)
+  if (
+    !element ||
+    current.value.loading ||
+    current.value.loadingMore ||
+    Boolean(current.value.error) ||
+    !current.value.hasMore
+  ) {
+    return;
+  }
+  if (element.scrollHeight - element.scrollTop - element.clientHeight < 240) {
     loadMore();
+  }
 }
 
 function goBack() {
   workspace.back();
 }
 
-function goDetail() {
-  workspace.back();
-}
-
 function openComment(comment: BookComment) {
-  void setCommentsQuery({
+  replaceCommentsQuery({
     tab: activeTab.value,
     comment: String(comment.commentId),
   });
 }
 
 function closeComment() {
-  if (route.query.comment) void setCommentsQuery({ tab: activeTab.value });
+  if (route.query.comment) replaceCommentsQuery({ tab: activeTab.value });
 }
 
 watch(
@@ -152,17 +202,10 @@ watch(
     </header>
 
     <div v-if="novel" class="feedback-layout">
-      <aside class="book-context">
+      <aside v-if="!compactViewport" class="book-context">
         <section class="context-card">
           <div class="context-cover-wrap">
-            <div
-              class="context-cover-backdrop"
-              :style="
-                novel.novelCover
-                  ? { backgroundImage: `url(${novel.novelCover})` }
-                  : undefined
-              "
-            />
+            <div class="context-cover-backdrop" :style="coverBackdropStyle" />
             <div class="context-cover" :class="{ empty: !novel.novelCover }">
               <img
                 v-if="novel.novelCover"
@@ -195,11 +238,13 @@ watch(
                 <span>字数</span>
               </div>
               <div>
-                <strong>{{ formatMetric(novel.markCount) }}</strong>
+                <strong>{{
+                  formatMetric(novel.favoriteCount ?? novel.markCount)
+                }}</strong>
                 <span>收藏</span>
               </div>
             </div>
-            <button class="context-detail" @click="goDetail">
+            <button type="button" class="context-detail" @click="goBack">
               <span>查看作品详情</span><ArrowUpRight :size="15" />
             </button>
           </div>
@@ -215,7 +260,7 @@ watch(
       </aside>
 
       <section class="feedback-main" aria-labelledby="feedback-tabs">
-        <DiscussionDanmaku :items="highlights" />
+        <DiscussionDanmaku v-if="!compactViewport" :items="highlights" />
         <div class="feedback-toolbar">
           <DiscussionTabs
             id="feedback-tabs"
@@ -245,7 +290,7 @@ watch(
           <div class="state-icon"><MessageCircle :size="25" /></div>
           <strong>{{ tabLabel }}加载失败</strong>
           <span>{{ current.error }}</span>
-          <button @click="reload">重试</button>
+          <button type="button" @click="reload">重试</button>
         </div>
         <div v-else-if="!current.items.length" class="feedback-state">
           <div class="state-icon"><MessageCircle :size="26" /></div>
@@ -271,12 +316,21 @@ watch(
             </div>
             <button
               v-else-if="current.error"
-              class="footer-retry"
+              type="button"
+              class="footer-action"
               @click="loadMore"
             >
               加载失败，点击重试
             </button>
-            <span v-else-if="!current.hasMore">没有更多了</span>
+            <button
+              v-else-if="current.hasMore"
+              type="button"
+              class="footer-action"
+              @click="loadMore"
+            >
+              加载更多
+            </button>
+            <span v-else>没有更多了</span>
           </footer>
         </template>
       </section>
@@ -288,7 +342,7 @@ watch(
     </div>
 
     <BookCommentDetail
-      v-if="selectedComment"
+      :open="Boolean(selectedComment)"
       :comment="selectedComment"
       :kind="mediaKind"
       :reviews="activeTab === 'reviews'"
@@ -529,6 +583,12 @@ watch(
   border-color: #dfb49d;
   background: #fff6ef;
 }
+.context-detail:focus-visible,
+.feedback-state button:focus-visible,
+.footer-action:focus-visible {
+  outline: 2px solid var(--theme-color);
+  outline-offset: 2px;
+}
 .context-update {
   padding: 15px 17px;
   border: 1px solid rgba(255, 255, 255, 0.78);
@@ -672,7 +732,7 @@ watch(
   margin: 34px;
 }
 .feedback-state button,
-.footer-retry {
+.footer-action {
   min-height: 32px;
   margin-top: 2px;
   padding: 0 13px;
@@ -682,6 +742,14 @@ watch(
   background: #fffaf6;
   font: inherit;
   font-size: 12px;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+.feedback-state button:hover,
+.footer-action:hover {
+  border-color: #dfb49d;
+  background: #fff6ef;
 }
 .feedback-footer {
   display: flex;
@@ -794,6 +862,8 @@ watch(
 }
 @media (prefers-reduced-motion: reduce) {
   .context-detail,
+  .feedback-state button,
+  .footer-action,
   .skeleton-avatar,
   .skeleton-line {
     transition: none;

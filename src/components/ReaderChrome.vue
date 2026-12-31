@@ -1,8 +1,11 @@
 <script lang="ts">
 /** 底部控制栏的一个入口：图标插槽名、文案、当前是否展开对应面板。 */
 export type ReaderAction = {
+  /** 入口唯一键，与具名图标插槽名一一对应。 */
   key: string;
+  /** 按钮显示文案与无障碍标签。 */
   label: string;
+  /** 对应设置面板是否处于展开状态；不关联面板时省略。 */
   active?: boolean;
 };
 </script>
@@ -20,13 +23,23 @@ export type ReaderAction = {
 import { ChevronLeft } from "@lucide/vue";
 
 defineProps<{
+  /** 控制顶栏与底部工具坞是否显示。 */
   visible: boolean;
+  /** 当前章节标题。 */
   title: string;
+  /** 章节前的辅助定位文案（如卷名或章序）。 */
   subtitle?: string;
+  /** 底部控制栏操作项列表。 */
   actions: ReaderAction[];
+  /** 是否使用暗色外观（适配阅读器夜间主题）。 */
   dark?: boolean;
 }>();
-const emit = defineEmits<{ back: []; action: [key: string] }>();
+const emit = defineEmits<{
+  /** 点击返回按钮时触发。 */
+  back: [];
+  /** 点击底部控制栏任意入口时触发，参数为入口键名。 */
+  action: [key: string];
+}>();
 </script>
 
 <template>
@@ -153,9 +166,16 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
   border-radius: 18px;
   color: var(--chrome-fg);
   background: transparent;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease,
+    transform 150ms ease;
 }
 .reader-icon-button:hover {
   background: var(--chrome-hover);
+}
+.reader-icon-button:active {
+  transform: scale(0.94);
 }
 
 .reader-dock {
@@ -505,6 +525,7 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 .reader-dock :deep(.reader-switch.active span) {
   transform: translateX(18px);
 }
+.reader-icon-button:focus-visible,
 .reader-control-action:focus-visible,
 .reader-dock :deep(.reader-turn-button:focus-visible),
 .reader-dock :deep(.reader-segment button:focus-visible),
@@ -520,12 +541,12 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 /* 进出场：顶栏自上方、坞自下方，面板在坞内单独淡入。 */
 .reader-dock-enter-active {
   transition:
-    opacity 240ms ease-out,
+    opacity 250ms ease-out,
     transform 250ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .reader-dock-leave-active {
   transition:
-    opacity 180ms ease-in,
+    opacity 200ms ease-in,
     transform 200ms ease-in;
 }
 .reader-dock-enter-from,
@@ -535,12 +556,12 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 }
 .reader-top-enter-active {
   transition:
-    opacity 240ms ease-out,
+    opacity 250ms ease-out,
     transform 250ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .reader-top-leave-active {
   transition:
-    opacity 180ms ease-in,
+    opacity 200ms ease-in,
     transform 200ms ease-in;
 }
 .reader-top-enter-from,
@@ -550,13 +571,13 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 }
 .reader-dock :deep(.reader-swap-enter-active) {
   transition:
-    opacity 220ms ease-out,
-    transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    opacity 250ms ease-out,
+    transform 250ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .reader-dock :deep(.reader-swap-leave-active) {
   transition:
-    opacity 140ms ease-in,
-    transform 160ms ease-in;
+    opacity 200ms ease-in,
+    transform 200ms ease-in;
 }
 .reader-dock :deep(.reader-swap-enter-from),
 .reader-dock :deep(.reader-swap-leave-to) {
@@ -651,12 +672,15 @@ const emit = defineEmits<{ back: []; action: [key: string] }>();
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .reader-icon-button,
+  .reader-control-action,
   .reader-dock-enter-active,
   .reader-dock-leave-active,
   .reader-top-enter-active,
   .reader-top-leave-active {
     transition: none;
   }
+  .reader-icon-button:active,
   .reader-control-action:active {
     transform: none;
   }

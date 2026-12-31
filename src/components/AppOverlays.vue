@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/**
+ * 应用全局浮层装配层：统一连接各弹窗组件与对应的 desk 域状态。
+ */
 import AccountProfileModal from "./AccountProfileModal.vue";
 import AuthModal from "./AuthModal.vue";
 import ChapterPickerModal from "./ChapterPickerModal.vue";
@@ -9,8 +12,17 @@ import SettingModal from "./SettingModal.vue";
 import SigninModal from "./SigninModal.vue";
 import UpdateModal from "./UpdateModal.vue";
 
-import { useAuth, useJobs, useLibrary, usePicker, useSettings, useUpdater } from "../desk";
+import {
+  useAuth,
+  useJobs,
+  useLibrary,
+  usePicker,
+  useSettings,
+  useUpdater,
+  useWorkspace,
+} from "../desk";
 import { pushTicketBook } from "../desk/navigation";
+import type { Job } from "../types";
 import { formatMonthDay } from "../utils/format";
 
 const auth = useAuth();
@@ -19,10 +31,42 @@ const library = useLibrary();
 const picker = usePicker();
 const settings = useSettings();
 const updater = useUpdater();
+const workspace = useWorkspace();
 
+/** 从账号弹窗跳转至月票纪念册并关闭账号弹窗。 */
 function openTicketBook() {
   auth.accountOpen.value = false;
   void pushTicketBook();
+}
+
+/**
+ * 打开已下载任务对应的本地作品详情；未匹配到本地书目时回退打开下载目录。
+ *
+ * @param job 已完成的下载任务快照。
+ */
+async function openDownloadedBook(job: Job) {
+  queue.queueOpen.value = false;
+  const fileSegments = job.file ? job.file.split(/[/\\]+/).filter(Boolean) : [];
+  const findBook = () =>
+    library.books.value.find((book) => book.name === job.title) ??
+    library.books.value.find((book) => fileSegments.includes(book.name));
+  let matched = findBook();
+  if (!matched) {
+    await library.refreshLibrary();
+    matched = findBook();
+  }
+  if (matched && (await library.loadLocalBook(matched.name))) {
+    await workspace.navigate("libraryDetail", matched.name);
+    return;
+  }
+  await library.openDownloadDirectory();
+}
+
+/** 删除请求未进行时才关闭删除确认弹窗。 */
+function closeDeleteModal() {
+  if (!library.deletingBook.value) {
+    library.confirmBook.value = undefined;
+  }
 }
 </script>
 
@@ -44,6 +88,7 @@ function openTicketBook() {
     :selected-original-fire-money="picker.selectedOriginalFireMoney.value"
     :selected-saved-fire-money="picker.selectedSavedFireMoney.value"
     :purchasing="picker.purchasing.value"
+    :submitting="picker.submitting.value"
     :format-date="formatMonthDay"
     @close="picker.closeChapterPicker"
     @update:selected-ids="picker.selectedChapterIds.value = $event"
@@ -71,10 +116,12 @@ function openTicketBook() {
   <DownloadQueueModal
     :open="queue.queueOpen.value"
     :jobs="queue.jobs.value"
+    :busy-job-ids="queue.busyJobIds.value"
     @close="queue.queueOpen.value = false"
     @pause="queue.pauseJob"
     @resume="queue.resumeJob"
     @remove="queue.deleteJob"
+    @open-book="openDownloadedBook"
   />
   <AuthModal
     :open="auth.credentialsOpen.value"
@@ -86,7 +133,6 @@ function openTicketBook() {
     @login-with-cookie="auth.loginWithCookie"
     @copy-credentials="auth.copyCredentials"
     @browser-login="auth.browserLogin"
-    @logout="auth.logout"
     @logout-app="auth.logoutApp"
     @logout-web="auth.logoutWeb"
   />
@@ -123,7 +169,6 @@ function openTicketBook() {
     @update-dictionary="settings.updateContentDictionary"
     @check-update="updater.checkFromSettings"
     @show-update="updater.showUpdate"
-    @open-releases="updater.openReleases"
     @open-app-settings="settings.openAppSettings"
     @request-battery-optimization="settings.requestBatteryOptimization"
     @request-notification-permission="settings.requestNotificationPermission"
@@ -140,7 +185,8 @@ function openTicketBook() {
   />
   <ConfirmDeleteModal
     :book="library.confirmBook.value"
-    @close="library.confirmBook.value = undefined"
+    :deleting="library.deletingBook.value"
+    @close="closeDeleteModal"
     @confirm="library.confirmDeleteBook"
   />
 </template>
